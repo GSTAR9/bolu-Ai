@@ -1,0 +1,14 @@
+{
+  "name": "Bolu AI",
+  "short_name": "Bolu",
+  "description": "Voice-first AI language tutor for Sindhi, Urdu, and English.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#130E16",
+  "theme_color": "#130E16",
+  "orientation": "portrait",
+  "icons": [
+    { "src": "/icons/bolu-icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/bolu-icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}
