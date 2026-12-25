@@ -1,11 +1,11 @@
 import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import BottomNav from './components/BottomNav.jsx';
+import LoginPage from './pages/LoginPage.jsx';
+import ConsentPage from './pages/ConsentPage.jsx';
+import OnboardingPage from './pages/OnboardingPage.jsx';
 import {
   HomePage,
   LiveTalkPage,
-  OnboardingPage,
-  LoginPage,
-  ConsentPage,
   ReviewPage,
   ProgressPage,
   ProfilePage,
@@ -16,8 +16,17 @@ import {
   OfflinePage,
 } from './pages/ScreenStubs.jsx';
 
-// Routes where the bottom navigation bar is visible
-const BOTTOM_NAV_PATHS = new Set(['/home', '/progress', '/profile', '/settings', '/review', '/scenes', '/tutors', '/flashcards']);
+// Routes where the frosted bottom navigation bar is visible
+const BOTTOM_NAV_PATHS = new Set([
+  '/home',
+  '/progress',
+  '/profile',
+  '/settings',
+  '/review',
+  '/scenes',
+  '/tutors',
+  '/flashcards',
+]);
 
 export default function App() {
   const { pathname } = useLocation();
@@ -26,10 +35,10 @@ export default function App() {
   return (
     <>
       <Routes>
-        <Route path="/" element={<Navigate to="/home" replace />} />
-        <Route path="/onboarding" element={<OnboardingPage />} />
+        <Route path="/" element={<Navigate to="/login" replace />} />
         <Route path="/login" element={<LoginPage />} />
         <Route path="/consent" element={<ConsentPage />} />
+        <Route path="/onboarding" element={<OnboardingPage />} />
         <Route path="/home" element={<HomePage />} />
         <Route path="/live" element={<LiveTalkPage />} />
         <Route path="/review" element={<ReviewPage />} />
