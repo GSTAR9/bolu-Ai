@@ -3,15 +3,15 @@ import BottomNav from './components/BottomNav.jsx';
 import LoginPage from './pages/LoginPage.jsx';
 import ConsentPage from './pages/ConsentPage.jsx';
 import OnboardingPage from './pages/OnboardingPage.jsx';
+import HomePage from './pages/HomePage.jsx';
+import ScenesPage from './pages/ScenesPage.jsx';
+import TutorsPage from './pages/TutorsPage.jsx';
 import {
-  HomePage,
   LiveTalkPage,
   ReviewPage,
   ProgressPage,
   ProfilePage,
   SettingsPage,
-  ScenesPage,
-  TutorsPage,
   FlashcardsPage,
   OfflinePage,
 } from './pages/ScreenStubs.jsx';
