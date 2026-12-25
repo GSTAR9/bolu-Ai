@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import './styles/theme.css';
 import App from './App.jsx';
+import { AuthProvider } from './context/AuthContext.jsx';
 
 // Register minimal offline shell service worker when supported
 if ('serviceWorker' in navigator && import.meta.env.PROD) {
@@ -14,7 +15,9 @@ if ('serviceWorker' in navigator && import.meta.env.PROD) {
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <BrowserRouter>
-      <App />
+      <AuthProvider>
+        <App />
+      </AuthProvider>
     </BrowserRouter>
   </StrictMode>
 );
