@@ -6,8 +6,8 @@ import OnboardingPage from './pages/OnboardingPage.jsx';
 import HomePage from './pages/HomePage.jsx';
 import ScenesPage from './pages/ScenesPage.jsx';
 import TutorsPage from './pages/TutorsPage.jsx';
+import LiveTalkPage from './pages/LiveTalkPage.jsx';
 import {
-  LiveTalkPage,
   ReviewPage,
   ProgressPage,
   ProfilePage,
@@ -15,6 +15,7 @@ import {
   FlashcardsPage,
   OfflinePage,
 } from './pages/ScreenStubs.jsx';
+
 
 // Routes where the frosted bottom navigation bar is visible
 const BOTTOM_NAV_PATHS = new Set([
