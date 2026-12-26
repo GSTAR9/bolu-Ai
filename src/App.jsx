@@ -14,9 +14,6 @@ import ProfilePage from './pages/ProfilePage.jsx';
 import SettingsPage from './pages/SettingsPage.jsx';
 import { OfflinePage } from './pages/ScreenStubs.jsx';
 
-} from './pages/ScreenStubs.jsx';
-
-
 // Routes where the frosted bottom navigation bar is visible
 const BOTTOM_NAV_PATHS = new Set([
   '/home',
