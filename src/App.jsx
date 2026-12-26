@@ -10,11 +10,9 @@ import LiveTalkPage from './pages/LiveTalkPage.jsx';
 import ReviewPage from './pages/ReviewPage.jsx';
 import ProgressPage from './pages/ProgressPage.jsx';
 import FlashcardsPage from './pages/FlashcardsPage.jsx';
-import {
-  ProfilePage,
-  SettingsPage,
-  OfflinePage,
-} from './pages/ScreenStubs.jsx';
+import ProfilePage from './pages/ProfilePage.jsx';
+import SettingsPage from './pages/SettingsPage.jsx';
+import { OfflinePage } from './pages/ScreenStubs.jsx';
 
 } from './pages/ScreenStubs.jsx';
 
