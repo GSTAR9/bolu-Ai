@@ -7,13 +7,15 @@ import HomePage from './pages/HomePage.jsx';
 import ScenesPage from './pages/ScenesPage.jsx';
 import TutorsPage from './pages/TutorsPage.jsx';
 import LiveTalkPage from './pages/LiveTalkPage.jsx';
+import ReviewPage from './pages/ReviewPage.jsx';
+import ProgressPage from './pages/ProgressPage.jsx';
+import FlashcardsPage from './pages/FlashcardsPage.jsx';
 import {
-  ReviewPage,
-  ProgressPage,
   ProfilePage,
   SettingsPage,
-  FlashcardsPage,
   OfflinePage,
+} from './pages/ScreenStubs.jsx';
+
 } from './pages/ScreenStubs.jsx';
 
 
