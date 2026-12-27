@@ -18,6 +18,49 @@ function getLangLabel(lang) {
   return 'Sindhi';
 }
 
+function pickBoyVoice(voices, langCode) {
+  if (!Array.isArray(voices) || voices.length === 0) return null;
+
+  const baseLang = langCode.split('-')[0].toLowerCase();
+  const maleHints = [
+    'male', 'boy', 'kid', 'child', 'man', 'david', 'mark', 'daniel', 'alex',
+    'google uk english male', 'microsoft rishi', 'salman', 'asad', 'uzma',
+    'madhur', 'hemant', 'prabhat', 'ravi', 'guy', 'christopher', 'andrew',
+  ];
+  const femaleHints = [
+    'female', 'woman', 'girl', 'zira', 'samantha', 'victoria', 'karen',
+    'susan', 'linda', 'aria', 'jenny', 'swara', 'neerja', 'heera', 'kalpana',
+  ];
+
+  const isMale = (v) => {
+    const name = `${v.name} ${v.voiceURI}`.toLowerCase();
+    if (femaleHints.some((h) => name.includes(h))) return false;
+    return maleHints.some((h) => name.includes(h));
+  };
+
+  const isNotFemale = (v) => {
+    const name = `${v.name} ${v.voiceURI}`.toLowerCase();
+    return !femaleHints.some((h) => name.includes(h));
+  };
+
+  const sameLang = voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith(baseLang));
+  const fallbackLang =
+    baseLang === 'ur'
+      ? voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith('hi'))
+      : [];
+
+  return (
+    sameLang.find(isMale) ||
+    fallbackLang.find(isMale) ||
+    sameLang.find(isNotFemale) ||
+    fallbackLang.find(isNotFemale) ||
+    sameLang[0] ||
+    voices.find(isMale) ||
+    voices[0] ||
+    null
+  );
+}
+
 function getInitialGreeting(lang, sceneTitle) {
   if (lang === 'urdu') {
     return {
@@ -52,6 +95,7 @@ export default function LiveTalkPage() {
   const language = routeState.language || profile?.primary_language || 'sindhi';
   const helpLanguage = profile?.help_language || 'english';
   const tutorTone = profile?.tutor_tone || 'dosti';
+  const ageGroup = profile?.age_group || '18+';
   const mode = routeState.mode || 'auto';
   const sceneTitle = routeState.sceneTitle || 'Everyday Chat';
   const sceneSlug = routeState.sceneSlug || 'everyday-chat';
@@ -71,15 +115,28 @@ export default function LiveTalkPage() {
   const [wordSavedMsg, setWordSavedMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
 
-  const historyRef = useRef([{ role: 'assistant', text: initial.reply }]);
+  const historyRef = useRef([]);
   const recognitionRef = useRef(null);
   const startedAtRef = useRef(Date.now());
   const isMountedRef = useRef(true);
+  const voicesRef = useRef([]);
 
   const workerBase = (import.meta.env.VITE_WORKER_URL || DEFAULT_WORKER_URL).replace(/\/+$/, '');
 
   useEffect(() => {
     isMountedRef.current = true;
+
+    const loadVoices = () => {
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        voicesRef.current = window.speechSynthesis.getVoices() || [];
+      }
+    };
+
+    loadVoices();
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.onvoiceschanged = loadVoices;
+    }
+
     return () => {
       isMountedRef.current = false;
       try {
@@ -88,6 +145,7 @@ export default function LiveTalkPage() {
         // Ignore stop errors on unmount
       }
       if (typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.onvoiceschanged = null;
         window.speechSynthesis.cancel();
       }
     };
@@ -102,9 +160,19 @@ export default function LiveTalkPage() {
       }
       try {
         window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(text);
-        utter.lang = getSpeechLang(language);
-        utter.rate = 0.96;
+        const cleanText = String(text).replace(/[*_#`~]+/g, '').trim();
+        const utter = new SpeechSynthesisUtterance(cleanText);
+        const langCode = getSpeechLang(language);
+        const voices =
+          voicesRef.current.length > 0 ? voicesRef.current : window.speechSynthesis.getVoices() || [];
+        const boyVoice = pickBoyVoice(voices, langCode);
+
+        utter.lang = boyVoice?.lang || langCode;
+        if (boyVoice) utter.voice = boyVoice;
+        // Lively young boy pitch & speed
+        utter.pitch = 1.48;
+        utter.rate = 1.06;
+
         utter.onstart = () => {
           if (!isMountedRef.current) return;
           setMood('speaking');
@@ -143,7 +211,7 @@ export default function LiveTalkPage() {
       setErrorMsg('');
       setSubCaption(`You: "${cleaned}"`);
 
-      const nextHistory = [...historyRef.current, { role: 'user', text: cleaned }].slice(-8);
+      const nextHistory = [...historyRef.current, { role: 'user', text: cleaned }].slice(-6);
       historyRef.current = nextHistory;
 
       try {
@@ -155,7 +223,9 @@ export default function LiveTalkPage() {
             helpLanguage,
             mode,
             sceneTitle,
+            tone: tutorTone,
             tutorTone,
+            ageGroup,
             customInstructions: profile?.custom_instructions || '',
             interests: Array.isArray(profile?.interests) ? profile.interests : [],
             userMessage: cleaned,
@@ -169,7 +239,7 @@ export default function LiveTalkPage() {
 
         const data = await res.json();
         const replyText =
-          data.reply || data.tutorReply || data.text || data.message || 'I heard you! Let us try another sentence.';
+          data.reply || data.tutorReply || data.text || data.message || 'Say that again!';
         const helpText = data.romanHelp || data.help || data.translation || '';
         const wb =
           data.whiteboard && data.whiteboard.word
@@ -178,11 +248,17 @@ export default function LiveTalkPage() {
                 roman: data.whiteboard.roman || '',
                 meaning: data.whiteboard.meaning || '',
               }
-            : null;
-        const fix = data.correction || data.tip || '';
+            : data.saveWord && data.saveWord.word
+              ? {
+                  word: data.saveWord.word,
+                  roman: data.saveWord.pronunciation || data.saveWord.roman || '',
+                  meaning: data.saveWord.meaning || '',
+                }
+              : null;
+        const fix = data.correction || data.feedback || data.tip || '';
 
         if (!isMountedRef.current) return;
-        historyRef.current = [...historyRef.current, { role: 'assistant', text: replyText }].slice(-10);
+        historyRef.current = [...historyRef.current, { role: 'model', text: replyText }].slice(-8);
         setCaption(replyText);
         setSubCaption(helpText);
         if (wb) setWhiteboard(wb);
@@ -196,7 +272,7 @@ export default function LiveTalkPage() {
         setStatusNote('Tap mic to retry');
       }
     },
-    [workerBase, language, helpLanguage, mode, sceneTitle, tutorTone, profile, speakText]
+    [workerBase, language, helpLanguage, mode, sceneTitle, tutorTone, ageGroup, profile, speakText]
   );
 
   function handleMicTap() {
