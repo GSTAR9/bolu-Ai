@@ -24,12 +24,12 @@ function pickBoyVoice(voices, langCode) {
   const baseLang = langCode.split('-')[0].toLowerCase();
   const maleHints = [
     'male', 'boy', 'kid', 'child', 'man', 'david', 'mark', 'daniel', 'alex',
-    'google uk english male', 'microsoft rishi', 'salman', 'asad', 'uzma',
-    'madhur', 'hemant', 'prabhat', 'ravi', 'guy', 'christopher', 'andrew',
+    'google uk english male', 'google us english', 'microsoft rishi', 'salman',
+    'asad', 'madhur', 'hemant', 'prabhat', 'ravi', 'guy', 'christopher', 'andrew',
   ];
   const femaleHints = [
     'female', 'woman', 'girl', 'zira', 'samantha', 'victoria', 'karen',
-    'susan', 'linda', 'aria', 'jenny', 'swara', 'neerja', 'heera', 'kalpana',
+    'susan', 'linda', 'aria', 'jenny', 'swara', 'neerja', 'heera', 'kalpana', 'uzma',
   ];
 
   const isMale = (v) => {
@@ -44,17 +44,21 @@ function pickBoyVoice(voices, langCode) {
   };
 
   const sameLang = voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith(baseLang));
-  const fallbackLang =
+  const hindiVoices =
     baseLang === 'ur'
       ? voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith('hi'))
       : [];
+  const englishVoices = voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith('en'));
 
   return (
     sameLang.find(isMale) ||
-    fallbackLang.find(isMale) ||
+    hindiVoices.find(isMale) ||
     sameLang.find(isNotFemale) ||
-    fallbackLang.find(isNotFemale) ||
+    hindiVoices.find(isNotFemale) ||
     sameLang[0] ||
+    hindiVoices[0] ||
+    englishVoices.find(isMale) ||
+    englishVoices[0] ||
     voices.find(isMale) ||
     voices[0] ||
     null
@@ -152,46 +156,81 @@ export default function LiveTalkPage() {
   }, []);
 
   const speakText = useCallback(
-    (text) => {
-      if (typeof window === 'undefined' || !window.speechSynthesis || !text) {
+    (primaryText, fallbackText = '') => {
+      if (typeof window === 'undefined' || !window.speechSynthesis) {
         setMood('idle');
         setStatusNote('Tap mic to speak');
         return;
       }
-      try {
-        window.speechSynthesis.cancel();
-        const cleanText = String(text).replace(/[*_#`~]+/g, '').trim();
-        const utter = new SpeechSynthesisUtterance(cleanText);
-        const langCode = getSpeechLang(language);
-        const voices =
-          voicesRef.current.length > 0 ? voicesRef.current : window.speechSynthesis.getVoices() || [];
-        const boyVoice = pickBoyVoice(voices, langCode);
 
-        utter.lang = boyVoice?.lang || langCode;
-        if (boyVoice) utter.voice = boyVoice;
-        // Lively young boy pitch & speed
-        utter.pitch = 1.48;
-        utter.rate = 1.06;
-
-        utter.onstart = () => {
-          if (!isMountedRef.current) return;
-          setMood('speaking');
-          setStatusNote('Speaking...');
-        };
-        utter.onend = () => {
-          if (!isMountedRef.current) return;
-          setMood('idle');
-          setStatusNote('Tap mic to speak');
-        };
-        utter.onerror = () => {
-          if (!isMountedRef.current) return;
-          setMood('idle');
-          setStatusNote('Tap mic to speak');
-        };
-        window.speechSynthesis.speak(utter);
-      } catch {
+      const cleanPrimary = String(primaryText || '').replace(/[*_#`~]+/g, '').trim();
+      const cleanFallback = String(fallbackText || '').replace(/[*_#`~]+/g, '').trim();
+      if (!cleanPrimary && !cleanFallback) {
         setMood('idle');
         setStatusNote('Tap mic to speak');
+        return;
+      }
+
+      const runUtterance = (text, targetLang, isFallbackAttempt) => {
+        try {
+          window.speechSynthesis.cancel();
+          if (typeof window.speechSynthesis.resume === 'function') {
+            window.speechSynthesis.resume();
+          }
+
+          const utter = new SpeechSynthesisUtterance(text);
+          const voices =
+            voicesRef.current.length > 0 ? voicesRef.current : window.speechSynthesis.getVoices() || [];
+          const chosenVoice = pickBoyVoice(voices, targetLang);
+
+          utter.lang = chosenVoice?.lang || targetLang;
+          if (chosenVoice) utter.voice = chosenVoice;
+
+          // Clear, lively young-boy tuning (crisp words, playful energy)
+          utter.pitch = 1.32;
+          utter.rate = 1.02;
+          utter.volume = 1;
+
+          utter.onstart = () => {
+            if (!isMountedRef.current) return;
+            setMood('speaking');
+            setStatusNote('Speaking...');
+          };
+
+          utter.onend = () => {
+            if (!isMountedRef.current) return;
+            setMood('idle');
+            setStatusNote('Tap mic to speak');
+          };
+
+          utter.onerror = () => {
+            if (!isMountedRef.current) return;
+            if (!isFallbackAttempt && cleanFallback) {
+              runUtterance(cleanFallback, 'en-US', true);
+              return;
+            }
+            setMood('idle');
+            setStatusNote('Tap mic to speak');
+          };
+
+          window.speechSynthesis.speak(utter);
+        } catch {
+          setMood('idle');
+          setStatusNote('Tap mic to speak');
+        }
+      };
+
+      const targetLang = getSpeechLang(language);
+      const voices =
+        voicesRef.current.length > 0 ? voicesRef.current : window.speechSynthesis.getVoices() || [];
+      const hasLocalScriptVoice =
+        targetLang === 'en-US' ||
+        voices.some((v) => v.lang && (v.lang.toLowerCase().startsWith('ur') || v.lang.toLowerCase().startsWith('hi')));
+
+      if (!hasLocalScriptVoice && cleanFallback) {
+        runUtterance(cleanFallback, 'en-US', true);
+      } else {
+        runUtterance(cleanPrimary || cleanFallback, targetLang, false);
       }
     },
     [language]
@@ -264,7 +303,7 @@ export default function LiveTalkPage() {
         if (wb) setWhiteboard(wb);
         setCorrection(fix);
         setTurnCount((c) => Math.min(MAX_TURNS, c + 1));
-        speakText(replyText);
+        speakText(replyText, helpText);
       } catch (err) {
         if (!isMountedRef.current) return;
         setErrorMsg(err?.message || 'Could not reach live AI worker.');
