@@ -1,549 +1,747 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
 import { supabase } from '../lib/supabase.js';
-import { sendTurnToBolu, summarizeSessionWithBolu } from '../lib/boluApi.js';
-import { MicIcon } from '../components/Icons.jsx';
 
-const LANG_SPEECH_CODE = {
-  sindhi: 'sd-PK',
-  urdu: 'ur-PK',
-  english: 'en-PK',
-};
+const DEFAULT_WORKER_URL = 'https://bolu-ai-worker.tera-personal11.workers.dev';
+const MAX_TURNS = 15;
 
-const DAILY_MAX_TURNS = 30;
+function getSpeechLang(lang) {
+  if (lang === 'urdu') return 'ur-PK';
+  if (lang === 'sindhi') return 'ur-PK';
+  return 'en-US';
+}
+
+function getLangLabel(lang) {
+  if (lang === 'urdu') return 'Urdu';
+  if (lang === 'english') return 'English';
+  return 'Sindhi';
+}
+
+function getInitialGreeting(lang, sceneTitle) {
+  if (lang === 'urdu') {
+    return {
+      reply: 'السلام علیکم! آج ہم کیا مشق کریں؟',
+      romanHelp: `Assalam-o-Alaikum! Ready to practice ${sceneTitle}?`,
+      whiteboard: { word: 'خوش آمدید', roman: 'Khush aamdeed', meaning: 'Welcome' },
+      correction: '',
+    };
+  }
+  if (lang === 'english') {
+    return {
+      reply: `Hello! Ready to practice ${sceneTitle}? Tell me how your day is going.`,
+      romanHelp: 'Tap the mic and reply in one natural sentence.',
+      whiteboard: { word: 'Welcome', roman: 'Wel-come', meaning: 'A friendly greeting' },
+      correction: '',
+    };
+  }
+  return {
+    reply: 'اسلام عليڪم! توهان ڪيئن آهيو؟',
+    romanHelp: 'Assalam-o-Alaikum! How are you? Tap the mic and answer.',
+    whiteboard: { word: 'چانهه', roman: 'Chaanh', meaning: 'Tea' },
+    correction: '',
+  };
+}
 
 export default function LiveTalkPage() {
   const navigate = useNavigate();
-  const { state } = useLocation();
-  const { user, profile, isSupabaseConfigured } = useAuth();
+  const location = useLocation();
+  const { user, profile } = useAuth();
 
-  const language = state?.language || profile?.primary_language || 'sindhi';
-  const mode = state?.mode || 'auto';
-  const sceneId = state?.sceneId || 'sukkur-bazaar';
-  const sceneTitle = state?.sceneTitle || 'Sukkur ke bazaar mein';
+  const routeState = location.state || {};
+  const language = routeState.language || profile?.primary_language || 'sindhi';
+  const helpLanguage = profile?.help_language || 'english';
+  const tutorTone = profile?.tutor_tone || 'dosti';
+  const mode = routeState.mode || 'auto';
+  const sceneTitle = routeState.sceneTitle || 'Everyday Chat';
+  const sceneSlug = routeState.sceneSlug || 'everyday-chat';
 
-  const isRtl = language === 'sindhi' || language === 'urdu';
+  const initial = getInitialGreeting(language, sceneTitle);
 
-  const [orbState, setOrbState] = useState('idle'); // idle | listening | thinking | speaking
-  const [aiText, setAiText] = useState(
-    language === 'urdu'
-      ? 'آپ کا نام کیا ہے؟'
-      : language === 'english'
-        ? 'How are you doing today?'
-        : 'توهان جو نالو ڇا آهي؟'
-  );
-  const [romanHelp, setRomanHelp] = useState(
-    language === 'english' ? '' : '"Aap ka naam kya hai?"'
-  );
+  const [mood, setMood] = useState('idle'); // idle | listening | thinking | speaking
+  const [caption, setCaption] = useState(initial.reply);
+  const [subCaption, setSubCaption] = useState(initial.romanHelp);
+  const [whiteboard, setWhiteboard] = useState(initial.whiteboard);
   const [correction, setCorrection] = useState('');
-  const [whiteboard, setWhiteboard] = useState({
-    word: language === 'english' ? 'greeting' : 'چانهه',
-    meaning: language === 'english' ? 'salaam / mulaqat' : 'chai',
-  });
-  const [turns, setTurns] = useState([]);
-  const [typedInput, setTypedInput] = useState('');
-  const [statusNote, setStatusNote] = useState('');
-  const [wordSaved, setWordSaved] = useState(false);
-  const [ending, setEnding] = useState(false);
-  const [limitReached, setLimitReached] = useState(false);
+  const [captionsOn, setCaptionsOn] = useState(true);
+  const [wbOpen, setWbOpen] = useState(false);
+  const [turnCount, setTurnCount] = useState(0);
+  const [savedWordsCount, setSavedWordsCount] = useState(0);
+  const [statusNote, setStatusNote] = useState('Tap mic to speak');
+  const [wordSavedMsg, setWordSavedMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
 
-  const startedAtRef = useRef(Date.now());
+  const historyRef = useRef([{ role: 'assistant', text: initial.reply }]);
   const recognitionRef = useRef(null);
-  const sessionIdRef = useRef(null);
+  const startedAtRef = useRef(Date.now());
+  const isMountedRef = useRef(true);
+
+  const workerBase = (import.meta.env.VITE_WORKER_URL || DEFAULT_WORKER_URL).replace(/\/+$/, '');
 
   useEffect(() => {
-    // Check basic daily turn limit if Supabase is configured
-    async function initSession() {
-      if (!isSupabaseConfigured || !user) return;
-      const today = new Date().toISOString().slice(0, 10);
-      const { data: stats } = await supabase
-        .from('daily_stats')
-        .select('user_turns_used')
-        .eq('user_id', user.id)
-        .eq('stat_date', today)
-        .maybeSingle();
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // Ignore stop errors on unmount
+      }
+      if (typeof window !== 'undefined' && window.speechSynthesis) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
-      if ((stats?.user_turns_used || 0) >= DAILY_MAX_TURNS) {
-        setLimitReached(true);
+  const speakText = useCallback(
+    (text) => {
+      if (typeof window === 'undefined' || !window.speechSynthesis || !text) {
+        setMood('idle');
+        setStatusNote('Tap mic to speak');
+        return;
+      }
+      try {
+        window.speechSynthesis.cancel();
+        const utter = new SpeechSynthesisUtterance(text);
+        utter.lang = getSpeechLang(language);
+        utter.rate = 0.96;
+        utter.onstart = () => {
+          if (!isMountedRef.current) return;
+          setMood('speaking');
+          setStatusNote('Speaking...');
+        };
+        utter.onend = () => {
+          if (!isMountedRef.current) return;
+          setMood('idle');
+          setStatusNote('Tap mic to speak');
+        };
+        utter.onerror = () => {
+          if (!isMountedRef.current) return;
+          setMood('idle');
+          setStatusNote('Tap mic to speak');
+        };
+        window.speechSynthesis.speak(utter);
+      } catch {
+        setMood('idle');
+        setStatusNote('Tap mic to speak');
+      }
+    },
+    [language]
+  );
+
+  const sendToWorker = useCallback(
+    async (spokenText) => {
+      const cleaned = String(spokenText || '').trim();
+      if (!cleaned) {
+        setMood('idle');
+        setStatusNote('Tap mic to speak');
         return;
       }
 
-      const { data: created } = await supabase
-        .from('sessions')
-        .insert({
-          user_id: user.id,
-          language,
-          mode,
-          scene_slug: sceneId,
-          scene_title: sceneTitle,
-        })
-        .select('id')
-        .single();
-      if (created?.id) sessionIdRef.current = created.id;
-    }
+      setMood('thinking');
+      setStatusNote('Thinking...');
+      setErrorMsg('');
+      setSubCaption(`You: "${cleaned}"`);
 
-    initSession();
-    return () => {
+      const nextHistory = [...historyRef.current, { role: 'user', text: cleaned }].slice(-8);
+      historyRef.current = nextHistory;
+
       try {
-        window.speechSynthesis?.cancel();
-        recognitionRef.current?.stop();
-      } catch (_) {}
-    };
-  }, [isSupabaseConfigured, user, language, mode, sceneId, sceneTitle]);
-
-  function speakText(text) {
-    if (!('speechSynthesis' in window) || !text) return;
-    try {
-      window.speechSynthesis.cancel();
-      const utter = new SpeechSynthesisUtterance(text);
-      utter.lang = LANG_SPEECH_CODE[language] || 'en-US';
-      utter.rate = 0.95;
-      utter.onstart = () => setOrbState('speaking');
-      utter.onend = () => setOrbState('idle');
-      utter.onerror = () => setOrbState('idle');
-      window.speechSynthesis.speak(utter);
-    } catch (_) {
-      setOrbState('idle');
-    }
-  }
-
-  async function processUserText(rawText) {
-    const clean = rawText.trim();
-    if (!clean || orbState === 'thinking' || limitReached) return;
-
-    setStatusNote('');
-    setWordSaved(false);
-    setOrbState('thinking');
-
-    const nextTurns = [...turns, { role: 'user', content: clean }];
-    setTurns(nextTurns);
-
-    try {
-      // Load compact memory summary (never full old chats)
-      let memorySummary = '';
-      if (isSupabaseConfigured && user && profile?.memory_enabled !== false) {
-        const { data: lastSession } = await supabase
-          .from('sessions')
-          .select('memory_summary')
-          .eq('user_id', user.id)
-          .not('memory_summary', 'is', null)
-          .order('started_at', { ascending: false })
-          .limit(1)
-          .maybeSingle();
-        memorySummary = lastSession?.memory_summary || '';
-      }
-
-      const result = await sendTurnToBolu({
-        language,
-        mode,
-        tone: profile?.tutor_tone || 'dosti',
-        sceneTitle,
-        memorySummary,
-        interests: profile?.interests || [],
-        customInstructions: profile?.custom_instructions || '',
-        recentTurns: turns.slice(-6),
-        userText: clean,
-        isMinor: Boolean(profile?.is_minor),
-      });
-
-      setAiText(result.reply || '');
-      setRomanHelp(result.romanHelp || '');
-      setCorrection(result.correction || '');
-      if (result.whiteboardWord) {
-        setWhiteboard({
-          word: result.whiteboardWord,
-          meaning: result.whiteboardMeaning || '',
+        const res = await fetch(`${workerBase}/api/turn`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            language,
+            helpLanguage,
+            mode,
+            sceneTitle,
+            tutorTone,
+            customInstructions: profile?.custom_instructions || '',
+            interests: Array.isArray(profile?.interests) ? profile.interests : [],
+            userMessage: cleaned,
+            history: nextHistory,
+          }),
         });
+
+        if (!res.ok) {
+          throw new Error(`Worker error (${res.status})`);
+        }
+
+        const data = await res.json();
+        const replyText =
+          data.reply || data.tutorReply || data.text || data.message || 'I heard you! Let us try another sentence.';
+        const helpText = data.romanHelp || data.help || data.translation || '';
+        const wb =
+          data.whiteboard && data.whiteboard.word
+            ? {
+                word: data.whiteboard.word,
+                roman: data.whiteboard.roman || '',
+                meaning: data.whiteboard.meaning || '',
+              }
+            : null;
+        const fix = data.correction || data.tip || '';
+
+        if (!isMountedRef.current) return;
+        historyRef.current = [...historyRef.current, { role: 'assistant', text: replyText }].slice(-10);
+        setCaption(replyText);
+        setSubCaption(helpText);
+        if (wb) setWhiteboard(wb);
+        setCorrection(fix);
+        setTurnCount((c) => Math.min(MAX_TURNS, c + 1));
+        speakText(replyText);
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        setErrorMsg(err?.message || 'Could not reach live AI worker.');
+        setMood('idle');
+        setStatusNote('Tap mic to retry');
       }
+    },
+    [workerBase, language, helpLanguage, mode, sceneTitle, tutorTone, profile, speakText]
+  );
 
-      setTurns((prev) => [...prev, { role: 'assistant', content: result.reply || '' }]);
+  function handleMicTap() {
+    if (typeof window === 'undefined') return;
 
-      // Store text only (never audio) in Supabase
-      if (isSupabaseConfigured && user && sessionIdRef.current) {
-        await supabase.from('messages').insert([
-          {
-            session_id: sessionIdRef.current,
-            user_id: user.id,
-            role: 'user',
-            content: clean,
-          },
-          {
-            session_id: sessionIdRef.current,
-            user_id: user.id,
-            role: 'assistant',
-            content: result.reply || '',
-            roman_help: result.romanHelp || null,
-            correction_text: result.correction || null,
-          },
-        ]);
+    if (mood === 'listening') {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // Ignore stop errors
       }
-
-      setOrbState('idle');
-      speakText(result.reply || '');
-    } catch (err) {
-      setOrbState('idle');
-      setStatusNote(err?.message || 'Jawab nahi aa saka. Dobara try karein.');
-    }
-  }
-
-  function startListening() {
-    if (limitReached) return;
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      setStatusNote('Is browser mein voice input supported nahi — neeche text likh kar bhejein.');
+      setMood('idle');
+      setStatusNote('Tap mic to speak');
       return;
     }
 
-    try {
-      const recognition = new SpeechRec();
-      recognition.lang = LANG_SPEECH_CODE[language] || 'ur-PK';
-      recognition.interimResults = false;
-      recognition.maxAlternatives = 1;
-
-      recognition.onstart = () => {
-        setOrbState('listening');
-        setStatusNote('Sun raha hoon... boliye.');
-      };
-
-      recognition.onresult = (event) => {
-        const transcript = event.results?.[0]?.[0]?.transcript || '';
-        setStatusNote('');
-        if (transcript) {
-          processUserText(transcript);
-        } else {
-          setOrbState('idle');
-        }
-      };
-
-      recognition.onerror = () => {
-        setOrbState('idle');
-        setStatusNote('Awaaz saaf nahi mili ya mic permission band hai — text likh kar bhi practice kar sakte hain.');
-      };
-
-      recognition.onend = () => {
-        setOrbState((prev) => (prev === 'listening' ? 'idle' : prev));
-      };
-
-      recognitionRef.current = recognition;
-      recognition.start();
-    } catch (_) {
-      setOrbState('idle');
-      setStatusNote('Mic start nahi hua — text input use karein.');
+    if (window.speechSynthesis) {
+      window.speechSynthesis.cancel();
     }
-  }
 
-  function stopListening() {
-    try {
-      recognitionRef.current?.stop();
-    } catch (_) {}
-  }
-
-  async function saveWhiteboardWord() {
-    if (!whiteboard.word || wordSaved) return;
-    setWordSaved(true);
-    if (isSupabaseConfigured && user) {
-      await supabase.from('words').insert({
-        user_id: user.id,
-        language,
-        word: whiteboard.word,
-        meaning: whiteboard.meaning || 'saved word',
-      });
+    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      setErrorMsg('Voice input needs Chrome or Edge on Android/Desktop.');
+      return;
     }
-  }
 
-  async function endSession() {
-    setEnding(true);
-    const durationSeconds = Math.max(10, Math.round((Date.now() - startedAtRef.current) / 1000));
-    const userTurnsCount = turns.filter((t) => t.role === 'user').length;
+    setErrorMsg('');
+    const recognition = new SpeechRecognition();
+    recognition.lang = getSpeechLang(language);
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognitionRef.current = recognition;
 
-    let summary = {
-      fluencyScore: 76,
-      pronunciationScore: 72,
-      strength: 'Aap ne himmat se practice ki.',
-      weakness: 'Thori aur rozana bolne ki mashq chahiye.',
-      nextPlan: 'Kal 5 minute roleplay + 3 naye lafz.',
-      memorySummary: `Practiced ${language} (${sceneTitle}).`,
+    let gotResult = false;
+
+    recognition.onstart = () => {
+      if (!isMountedRef.current) return;
+      setMood('listening');
+      setStatusNote('Listening...');
+    };
+
+    recognition.onresult = (event) => {
+      gotResult = true;
+      const transcript = event.results?.[0]?.[0]?.transcript || '';
+      sendToWorker(transcript);
+    };
+
+    recognition.onerror = (event) => {
+      if (!isMountedRef.current) return;
+      if (event.error !== 'no-speech' && event.error !== 'aborted') {
+        setErrorMsg(`Mic error: ${event.error}`);
+      }
+      setMood('idle');
+      setStatusNote('Tap mic to speak');
+    };
+
+    recognition.onend = () => {
+      if (!isMountedRef.current || gotResult) return;
+      setMood('idle');
+      setStatusNote('Tap mic to speak');
     };
 
     try {
-      summary = await summarizeSessionWithBolu({
-        language,
-        sceneTitle,
-        turns,
-      });
-    } catch (_) {}
+      recognition.start();
+    } catch {
+      setMood('idle');
+      setStatusNote('Tap mic to speak');
+    }
+  }
 
-    if (isSupabaseConfigured && user && sessionIdRef.current) {
-      await supabase
-        .from('sessions')
-        .update({
-          duration_seconds: durationSeconds,
-          user_turns: userTurnsCount,
-          fluency_score: summary.fluencyScore,
-          pronunciation_score: summary.pronunciationScore,
-          diagnosis_strength: summary.strength,
-          diagnosis_weakness: summary.weakness,
-          next_plan: summary.nextPlan,
-          memory_summary: summary.memorySummary,
-          ended_at: new Date().toISOString(),
-        })
-        .eq('id', sessionIdRef.current);
-
-      if (profile?.memory_enabled !== false && summary.memorySummary) {
-        await supabase.from('memories').insert({
+  async function handleSaveWord() {
+    if (!whiteboard?.word) return;
+    setWordSavedMsg('');
+    try {
+      if (user && supabase) {
+        const { error: insertError } = await supabase.from('words').insert({
           user_id: user.id,
-          content: summary.memorySummary,
-          category: 'general',
+          language,
+          word: whiteboard.word,
+          roman: whiteboard.roman || '',
+          meaning: whiteboard.meaning || '',
+          example_sentence: caption || '',
+          mastery: 20,
+          review_count: 0,
         });
+        if (insertError) throw insertError;
+      }
+      setSavedWordsCount((c) => c + 1);
+      setWordSavedMsg('Saved!');
+      setTimeout(() => setWordSavedMsg(''), 1800);
+    } catch (err) {
+      setErrorMsg(err?.message || 'Could not save word.');
+    }
+  }
+
+  async function handleEndCall() {
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // Ignore stop errors
+    }
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+
+    const durationSeconds = Math.max(10, Math.round((Date.now() - startedAtRef.current) / 1000));
+    const reviewState = {
+      sceneTitle,
+      language,
+      mode,
+      durationSeconds,
+      userTurns: turnCount,
+      newWordsCount: savedWordsCount,
+      fluencyScore: Math.min(95, 68 + turnCount * 3),
+      pronunciationScore: Math.min(92, 65 + turnCount * 3),
+      strength: 'You practiced speaking aloud and stayed active throughout the call.',
+      weakness: 'Keep practicing full sentences slowly for clearer rhythm.',
+      nextPlan: 'Review your saved words in Flashcards before your next live call.',
+    };
+
+    if (user && supabase && turnCount > 0) {
+      try {
+        await supabase.from('sessions').insert({
+          user_id: user.id,
+          language,
+          mode,
+          scene_slug: sceneSlug,
+          scene_title: sceneTitle,
+          duration_seconds: durationSeconds,
+          user_turns: turnCount,
+          fluency_score: reviewState.fluencyScore,
+          pronunciation_score: reviewState.pronunciationScore,
+          new_words_count: savedWordsCount,
+          diagnosis_strength: reviewState.strength,
+          diagnosis_weakness: reviewState.weakness,
+          next_plan: reviewState.nextPlan,
+          ended_at: new Date().toISOString(),
+        });
+      } catch {
+        // Navigate to review even if session save fails offline
       }
     }
 
-    setEnding(false);
-    navigate('/review', {
-      state: {
-        summary,
-        language,
-        sceneTitle,
-        newWordsCount: wordSaved ? 1 : 0,
-      },
-    });
+    navigate('/review', { state: reviewState });
   }
 
-  const orbStateLabel =
-    orbState === 'listening'
-      ? 'SUN RAHA HOON'
-      : orbState === 'thinking'
-        ? 'SOCH RAHA HOON'
-        : orbState === 'speaking'
-          ? 'BOL RAHA HOON'
-          : `LIVE • ${language.toUpperCase()} • ${mode.toUpperCase()}`;
+  const isRtl = language === 'sindhi' || language === 'urdu';
+
+  const creatureTransform =
+    mood === 'listening'
+      ? 'scale(1.08) translateY(-6px)'
+      : mood === 'thinking'
+        ? 'rotate(-5deg) translateX(-4px)'
+        : mood === 'speaking'
+          ? 'scale(1.05) rotate(2deg)'
+          : 'scale(1)';
+
+  const glowColor =
+    mood === 'listening'
+      ? 'radial-gradient(circle, rgba(127,200,169,0.34) 0%, rgba(127,200,169,0.08) 56%, transparent 74%)'
+      : mood === 'speaking'
+        ? 'radial-gradient(circle, rgba(230,213,184,0.40) 0%, rgba(166,124,82,0.14) 56%, transparent 74%)'
+        : 'radial-gradient(circle, rgba(230,213,184,0.22) 0%, rgba(166,124,82,0.06) 56%, transparent 74%)';
+
+  const mouthPath =
+    mood === 'speaking'
+      ? 'M70 98 Q80 112 90 98'
+      : mood === 'thinking'
+        ? 'M74 101 L86 101'
+        : mood === 'listening'
+          ? 'M73 100 Q80 107 87 100'
+          : 'M72 99 Q80 105 88 99';
+
+  const callBtnBase = {
+    width: '58px',
+    height: '58px',
+    borderRadius: '50%',
+    border: '1px solid var(--border-subtle)',
+    backgroundColor: 'var(--bg-surface)',
+    color: 'var(--text-primary)',
+    display: 'grid',
+    placeItems: 'center',
+    cursor: 'pointer',
+    transition: 'transform 180ms ease-out, background-color 180ms ease-out, border-color 180ms ease-out',
+  };
 
   return (
-    <main className="app-shell" style={{ justifyContent: 'space-between', gap: 12 }}>
-      {/* Top Status Strip */}
-      <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span className="micro-label">{orbStateLabel}</span>
-        <button
-          type="button"
-          onClick={endSession}
-          disabled={ending}
-          style={{
-            minHeight: 40,
-            padding: '0 14px',
-            borderRadius: 9999,
-            border: '1px solid var(--border-subtle)',
-            background: 'var(--bg-surface)',
-            fontSize: 13,
-            color: 'var(--text-secondary)',
-          }}
-        >
-          {ending ? 'Saving...' : 'End & Jaiza'}
-        </button>
-      </header>
+    <main
+      style={{
+        minHeight: '100dvh',
+        backgroundColor: 'var(--bg-base)',
+        color: 'var(--text-primary)',
+        padding: '20px 18px 28px',
+        maxWidth: '480px',
+        margin: '0 auto',
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
+        boxSizing: 'border-box',
+      }}
+    >
+      <style>{`
+        @keyframes boluFloat {
+          0%, 100% { transform: translateY(0) scale(1); }
+          50% { transform: translateY(-7px) scale(1.03); }
+        }
+        @keyframes boluBlink {
+          0%, 44%, 48%, 100% { transform: scaleY(1); }
+          46% { transform: scaleY(0.12); }
+        }
+        .bolu-idle-float { animation: boluFloat 4.2s ease-in-out infinite; }
+        .bolu-eye { transform-box: fill-box; transform-origin: center; animation: boluBlink 4.6s ease-in-out infinite; }
+        @media (prefers-reduced-motion: reduce) {
+          .bolu-idle-float, .bolu-eye { animation: none; }
+        }
+      `}</style>
 
-      {limitReached ? (
-        <div className="card-luxury" style={{ textAlign: 'center', margin: 'auto 0' }}>
-          <div className="micro-label" style={{ color: 'var(--warning)' }}>Daily Limit</div>
-          <h1 className="font-display" style={{ fontSize: 32, margin: '8px 0' }}>
-            Aaj ki limit poori ho gayi
-          </h1>
-          <p style={{ color: 'var(--text-secondary)', fontSize: 14 }}>
-            Free limit: 30 turns rozana. Kal wapas aa kar continue karein — tab tak Progress mein saved words revise kar lein.
-          </p>
-          <button type="button" className="btn-primary" onClick={() => navigate('/progress')}>
-            Open Progress
-          </button>
-        </div>
-      ) : (
-        <>
-          {/* Voice Orb */}
-          <div style={{ marginTop: 4 }}>
-            <div className="voice-orb-wrap">
-              <div
-                className="voice-orb-ring"
-                style={{
-                  borderColor:
-                    orbState === 'listening'
-                      ? 'var(--accent-primary)'
-                      : orbState === 'thinking'
-                        ? 'var(--accent-bronze)'
-                        : 'var(--border-luxury)',
-                }}
-              />
-              <div
-                className="voice-orb"
-                style={{
-                  transform:
-                    orbState === 'listening'
-                      ? 'scale(1.06)'
-                      : orbState === 'speaking'
-                        ? 'scale(1.03)'
-                        : 'scale(1)',
-                  transition: 'transform 250ms var(--ease-calm)',
-                }}
-              />
-            </div>
-
-            {/* AI Prompt Prose (clean on #130E16, no heavy box) */}
-            <div style={{ textAlign: 'center', padding: '4px 6px 0' }}>
-              <p
-                className={isRtl ? 'rtl-script' : ''}
-                style={{
-                  margin: 0,
-                  fontSize: isRtl ? 26 : 20,
-                  textAlign: 'center',
-                  color: 'var(--text-primary)',
-                }}
-              >
-                {aiText}
-              </p>
-              {romanHelp && (
-                <p style={{ margin: '6px 0 0', fontSize: 14, color: 'var(--text-secondary)' }}>
-                  {romanHelp}
-                </p>
-              )}
-            </div>
-          </div>
-
-          {/* Champagne Whiteboard Card */}
-          <section
+      {/* Top minimal bar */}
+      <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
+        <span style={{ fontFamily: "'Instrument Serif', 'Lora', serif", fontSize: '26px', color: 'var(--text-primary)' }}>
+          Bolu
+        </span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <span
             style={{
-              backgroundColor: 'var(--accent-primary)',
-              color: 'var(--accent-primary-ink)',
-              borderRadius: 20,
-              padding: '16px 18px',
-              textAlign: 'center',
-              boxShadow: 'var(--shadow-soft)',
+              fontSize: '12px',
+              padding: '4px 12px',
+              borderRadius: '999px',
+              border: '1px solid var(--border-luxury)',
+              color: 'var(--accent-primary)',
+              backgroundColor: 'rgba(230, 213, 184, 0.08)',
             }}
           >
-            <div
-              className={isRtl ? 'rtl-script' : ''}
-              style={{
-                fontSize: isRtl ? 30 : 24,
-                fontWeight: 600,
-                textAlign: 'center',
-                lineHeight: 1.4,
-              }}
-            >
-              {whiteboard.word}
-            </div>
-            <div style={{ fontSize: 14, marginTop: 4, opacity: 0.85 }}>
-              Matlab: {whiteboard.meaning}
-            </div>
-            <button
-              type="button"
-              onClick={saveWhiteboardWord}
-              style={{
-                marginTop: 10,
-                minHeight: 36,
-                padding: '0 14px',
-                borderRadius: 9999,
-                border: '1px solid rgba(19,14,22,0.22)',
-                background: wordSaved ? '#130E16' : 'transparent',
-                color: wordSaved ? '#E6D5B8' : '#130E16',
-                fontSize: 12,
-                fontWeight: 600,
-              }}
-            >
-              {wordSaved ? 'Saved ✓' : '+ Save Word'}
-            </button>
-          </section>
+            {getLangLabel(language)} · {turnCount}/{MAX_TURNS}
+          </span>
+          <button
+            type="button"
+            aria-label="Toggle whiteboard"
+            onClick={() => setWbOpen((v) => !v)}
+            style={{
+              width: '40px',
+              height: '40px',
+              borderRadius: '999px',
+              border: wbOpen ? '1px solid var(--accent-primary)' : '1px solid var(--border-subtle)',
+              backgroundColor: wbOpen ? 'rgba(230,213,184,0.14)' : 'transparent',
+              color: wbOpen ? 'var(--accent-primary)' : 'var(--text-secondary)',
+              display: 'grid',
+              placeItems: 'center',
+              cursor: 'pointer',
+            }}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="4" width="18" height="12" rx="2" />
+              <line x1="8" x2="16" y1="20" y2="20" />
+              <line x1="12" x2="12" y1="16" y2="20" />
+            </svg>
+          </button>
+        </div>
+      </header>
 
-          {/* Subtle Correction Card */}
-          {correction && (
-            <section
-              className="card-surface"
-              style={{
-                borderLeft: '3px solid var(--accent-bronze)',
-                padding: '12px 14px',
-              }}
-            >
-              <div className="micro-label" style={{ marginBottom: 4 }}>
-                Chhoti si tasheeh
-              </div>
-              <p style={{ margin: 0, fontSize: 14, color: 'var(--text-primary)' }}>
-                {correction}
-              </p>
-            </section>
-          )}
+      {/* Center expressive animated Bolu character + subtitle */}
+      <section
+        style={{
+          flex: 1,
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          gap: '18px',
+          padding: '12px 0',
+        }}
+      >
+        <div
+          style={{
+            fontFamily: "'IBM Plex Mono', monospace",
+            fontSize: '11px',
+            letterSpacing: '0.12em',
+            textTransform: 'uppercase',
+            color: mood === 'listening' ? 'var(--success)' : 'var(--accent-primary)',
+            border: '1px solid var(--border-luxury)',
+            backgroundColor: 'var(--bg-surface)',
+            padding: '5px 14px',
+            borderRadius: '999px',
+          }}
+        >
+          {statusNote}
+        </div>
 
-          {statusNote && (
-            <p style={{ margin: 0, textAlign: 'center', fontSize: 12, color: 'var(--text-muted)' }}>
-              {statusNote}
+        <div
+          role="button"
+          tabIndex={0}
+          aria-label="Tap to speak with Bolu"
+          onClick={handleMicTap}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              handleMicTap();
+            }
+          }}
+          style={{
+            width: '204px',
+            height: '204px',
+            position: 'relative',
+            display: 'grid',
+            placeItems: 'center',
+            cursor: 'pointer',
+          }}
+        >
+          <div
+            style={{
+              position: 'absolute',
+              inset: '4px',
+              borderRadius: '50%',
+              background: glowColor,
+              transition: 'all 280ms ease-out',
+            }}
+          />
+          <svg
+            className={mood === 'idle' ? 'bolu-idle-float' : ''}
+            viewBox="0 0 160 160"
+            width="162"
+            height="162"
+            style={{
+              position: 'relative',
+              zIndex: 2,
+              transform: creatureTransform,
+              transition: 'transform 260ms ease-out',
+            }}
+          >
+            <defs>
+              <radialGradient id="boluLiveGrad" cx="35%" cy="28%" r="72%">
+                <stop offset="0%" stopColor="#F6E9D2" />
+                <stop offset="38%" stopColor="#E6D5B8" />
+                <stop offset="82%" stopColor="#A67C52" />
+                <stop offset="100%" stopColor="#7B5738" />
+              </radialGradient>
+            </defs>
+            <path
+              d="M80 22 C112 22 134 45 137 78 C142 82 146 90 142 98 C139 104 134 106 130 107 C124 128 106 139 80 139 C54 139 36 128 30 107 C26 106 21 104 18 98 C14 90 18 82 23 78 C26 45 48 22 80 22 Z"
+              fill="url(#boluLiveGrad)"
+            />
+            <ellipse cx="62" cy="48" rx="18" ry="10" transform="rotate(-18 62 48)" fill="rgba(255,255,255,0.28)" />
+            <g transform={mood === 'thinking' ? 'translate(4, -4)' : mood === 'listening' ? 'translate(0, -3)' : 'translate(0, 0)'}>
+              <rect className="bolu-eye" x="62" y="62" width="11" height="24" rx="5.5" fill="#130E16" />
+              <rect className="bolu-eye" x="87" y="62" width="11" height="24" rx="5.5" fill="#130E16" />
+            </g>
+            <path
+              d={mouthPath}
+              stroke="#130E16"
+              strokeWidth="3.5"
+              strokeLinecap="round"
+              fill="none"
+              opacity={mood === 'idle' ? 0 : 0.85}
+            />
+          </svg>
+        </div>
+
+        {/* Live caption */}
+        <div
+          style={{
+            minHeight: '78px',
+            width: '100%',
+            maxWidth: '370px',
+            textAlign: 'center',
+            padding: '0 8px',
+            opacity: captionsOn ? 1 : 0,
+            transition: 'opacity 200ms ease-out',
+          }}
+        >
+          <p
+            dir={isRtl ? 'rtl' : 'ltr'}
+            style={{
+              margin: 0,
+              fontFamily: isRtl ? "'Noto Naskh Arabic', serif" : "'Inter', sans-serif",
+              fontSize: isRtl ? '20px' : '16px',
+              lineHeight: isRtl ? 1.9 : 1.5,
+              color: 'var(--text-primary)',
+            }}
+          >
+            {caption}
+          </p>
+          {subCaption && (
+            <p style={{ margin: '6px 0 0', fontSize: '12.5px', color: 'var(--text-muted)', lineHeight: 1.45 }}>
+              {subCaption}
             </p>
           )}
+        </div>
 
-          {/* Bottom Hold-to-Speak Mic + Text Fallback */}
-          <footer style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-            <div style={{ display: 'flex', justifyContent: 'center' }}>
-              <button
-                type="button"
-                aria-label="Hold to speak"
-                onPointerDown={startListening}
-                onPointerUp={stopListening}
-                onPointerLeave={stopListening}
-                style={{
-                  width: 68,
-                  height: 68,
-                  borderRadius: '50%',
-                  border: '1px solid var(--border-strong)',
-                  background:
-                    orbState === 'listening' ? 'var(--accent-bronze)' : 'var(--accent-primary)',
-                  color: 'var(--accent-primary-ink)',
-                  display: 'grid',
-                  placeItems: 'center',
-                  boxShadow: 'var(--shadow-orb)',
-                }}
-              >
-                <MicIcon size={26} />
-              </button>
-            </div>
+        {errorMsg && (
+          <div
+            style={{
+              fontSize: '12px',
+              color: 'var(--error)',
+              border: '1px solid rgba(224,122,122,0.45)',
+              backgroundColor: 'rgba(224,122,122,0.08)',
+              padding: '8px 14px',
+              borderRadius: '12px',
+              maxWidth: '360px',
+              textAlign: 'center',
+            }}
+          >
+            {errorMsg}
+          </div>
+        )}
+      </section>
 
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                const value = typedInput;
-                setTypedInput('');
-                processUserText(value);
+      {/* Pop-up Whiteboard (only when toggled open) */}
+      {wbOpen && whiteboard && (
+        <section
+          style={{
+            backgroundColor: '#F6F1E9',
+            color: '#130E16',
+            borderRadius: '20px',
+            padding: '16px',
+            border: '1px solid var(--accent-bronze)',
+            marginBottom: '14px',
+            boxShadow: '0 14px 34px rgba(0,0,0,0.42)',
+          }}
+        >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+            <span style={{ fontFamily: "'IBM Plex Mono', monospace", fontSize: '10px', letterSpacing: '0.14em', textTransform: 'uppercase', color: '#6E5A46' }}>
+              WHITEBOARD WORD
+            </span>
+            <button
+              type="button"
+              onClick={handleSaveWord}
+              style={{
+                backgroundColor: '#130E16',
+                color: '#E6D5B8',
+                border: 'none',
+                borderRadius: '999px',
+                padding: '6px 12px',
+                fontSize: '12px',
+                fontWeight: 500,
+                cursor: 'pointer',
               }}
-              style={{ display: 'flex', gap: 8 }}
             >
-              <input
-                type="text"
-                value={typedInput}
-                onChange={(e) => setTypedInput(e.target.value)}
-                placeholder="Ya yahan likh kar bhejein..."
-                className="glass-panel"
-                style={{
-                  flex: 1,
-                  minHeight: 46,
-                  padding: '0 14px',
-                  borderRadius: 9999,
-                  fontSize: 14,
-                  outline: 'none',
-                }}
-              />
-              <button
-                type="submit"
-                disabled={orbState === 'thinking'}
-                style={{
-                  minHeight: 46,
-                  padding: '0 18px',
-                  borderRadius: 9999,
-                  border: 'none',
-                  background: 'var(--accent-primary)',
-                  color: 'var(--accent-primary-ink)',
-                  fontWeight: 600,
-                  fontSize: 14,
-                }}
-              >
-                Send
-              </button>
-            </form>
-          </footer>
-        </>
+              {wordSavedMsg || '+ Save word'}
+            </button>
+          </div>
+          <div
+            dir={isRtl ? 'rtl' : 'ltr'}
+            style={{
+              fontFamily: isRtl ? "'Noto Naskh Arabic', serif" : "'Inter', sans-serif",
+              fontSize: isRtl ? '30px' : '24px',
+              fontWeight: 700,
+              lineHeight: isRtl ? 1.8 : 1.3,
+              textAlign: isRtl ? 'right' : 'left',
+              color: '#130E16',
+            }}
+          >
+            {whiteboard.word}
+          </div>
+          <div style={{ fontSize: '13px', color: '#44372D', marginTop: '2px' }}>
+            {whiteboard.roman ? `${whiteboard.roman} — ` : ''}
+            {whiteboard.meaning}
+          </div>
+          {correction && (
+            <div style={{ fontSize: '12px', color: '#6E5A46', marginTop: '8px', paddingTop: '8px', borderTop: '1px solid rgba(166,124,82,0.28)' }}>
+              {correction}
+            </div>
+          )}
+        </section>
       )}
+
+      {/* Minimal 4-button Tenmin / Gemini Live Call Bar */}
+      <footer>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '16px' }}>
+          {/* Whiteboard */}
+          <button
+            type="button"
+            aria-label="Toggle whiteboard"
+            onClick={() => setWbOpen((v) => !v)}
+            style={{
+              ...callBtnBase,
+              borderColor: wbOpen ? 'var(--accent-primary)' : 'var(--border-subtle)',
+              backgroundColor: wbOpen ? 'rgba(230,213,184,0.16)' : 'var(--bg-surface)',
+              color: wbOpen ? 'var(--accent-primary)' : 'var(--text-primary)',
+            }}
+          >
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="4" width="18" height="12" rx="2" />
+              <line x1="8" x2="16" y1="20" y2="20" />
+              <line x1="12" x2="12" y1="16" y2="20" />
+            </svg>
+          </button>
+
+          {/* Live Mic */}
+          <button
+            type="button"
+            aria-label="Speak or stop listening"
+            onClick={handleMicTap}
+            style={{
+              ...callBtnBase,
+              borderColor: mood === 'listening' ? 'var(--success)' : 'var(--accent-primary)',
+              backgroundColor: mood === 'listening' ? 'var(--success)' : 'var(--accent-primary)',
+              color: '#130E16',
+              transform: mood === 'listening' ? 'scale(1.08)' : 'scale(1)',
+            }}
+          >
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+              <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+              <line x1="12" x2="12" y1="19" y2="22" />
+            </svg>
+          </button>
+
+          {/* Captions (CC) */}
+          <button
+            type="button"
+            aria-label="Toggle captions"
+            onClick={() => setCaptionsOn((v) => !v)}
+            style={{
+              ...callBtnBase,
+              borderColor: captionsOn ? 'var(--accent-primary)' : 'var(--border-subtle)',
+              backgroundColor: captionsOn ? 'rgba(230,213,184,0.16)' : 'var(--bg-surface)',
+              color: captionsOn ? 'var(--accent-primary)' : 'var(--text-primary)',
+            }}
+          >
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="2" y="5" width="20" height="14" rx="2" />
+              <path d="M10 10.5a2 2 0 1 0 0 3" />
+              <path d="M17 10.5a2 2 0 1 0 0 3" />
+            </svg>
+          </button>
+
+          {/* End Call */}
+          <button
+            type="button"
+            aria-label="End live call"
+            onClick={handleEndCall}
+            style={{
+              ...callBtnBase,
+              borderColor: '#D95353',
+              backgroundColor: '#D95353',
+              color: '#FFFFFF',
+            }}
+          >
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
+            </svg>
+          </button>
+        </div>
+      </footer>
     </main>
   );
 }
