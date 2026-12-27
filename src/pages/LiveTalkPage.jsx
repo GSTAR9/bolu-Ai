@@ -5,6 +5,7 @@ import { supabase } from '../lib/supabase.js';
 
 const DEFAULT_WORKER_URL = 'https://bolu-ai-worker.tera-personal11.workers.dev';
 const MAX_TURNS = 15;
+const TTS_VOICE = 'Puck'; // Upbeat, playful young-boy voice
 
 function getSpeechLang(lang) {
   if (lang === 'urdu') return 'ur-PK';
@@ -18,7 +19,7 @@ function getLangLabel(lang) {
   return 'Sindhi';
 }
 
-function pickBoyVoice(voices, langCode) {
+function pickFallbackVoice(voices, langCode) {
   if (!Array.isArray(voices) || voices.length === 0) return null;
 
   const baseLang = langCode.split('-')[0].toLowerCase();
@@ -38,31 +39,10 @@ function pickBoyVoice(voices, langCode) {
     return maleHints.some((h) => name.includes(h));
   };
 
-  const isNotFemale = (v) => {
-    const name = `${v.name} ${v.voiceURI}`.toLowerCase();
-    return !femaleHints.some((h) => name.includes(h));
-  };
-
   const sameLang = voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith(baseLang));
-  const hindiVoices =
-    baseLang === 'ur'
-      ? voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith('hi'))
-      : [];
   const englishVoices = voices.filter((v) => v.lang && v.lang.toLowerCase().startsWith('en'));
 
-  return (
-    sameLang.find(isMale) ||
-    hindiVoices.find(isMale) ||
-    sameLang.find(isNotFemale) ||
-    hindiVoices.find(isNotFemale) ||
-    sameLang[0] ||
-    hindiVoices[0] ||
-    englishVoices.find(isMale) ||
-    englishVoices[0] ||
-    voices.find(isMale) ||
-    voices[0] ||
-    null
-  );
+  return sameLang.find(isMale) || sameLang[0] || englishVoices.find(isMale) || englishVoices[0] || voices[0] || null;
 }
 
 function getInitialGreeting(lang, sceneTitle) {
@@ -121,11 +101,27 @@ export default function LiveTalkPage() {
 
   const historyRef = useRef([]);
   const recognitionRef = useRef(null);
+  const audioRef = useRef(null);
   const startedAtRef = useRef(Date.now());
   const isMountedRef = useRef(true);
   const voicesRef = useRef([]);
 
   const workerBase = (import.meta.env.VITE_WORKER_URL || DEFAULT_WORKER_URL).replace(/\/+$/, '');
+
+  const stopAllAudio = useCallback(() => {
+    if (audioRef.current) {
+      try {
+        audioRef.current.pause();
+        audioRef.current.currentTime = 0;
+      } catch {
+        // Ignore audio stop errors
+      }
+      audioRef.current = null;
+    }
+    if (typeof window !== 'undefined' && window.speechSynthesis) {
+      window.speechSynthesis.cancel();
+    }
+  }, []);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -148,14 +144,14 @@ export default function LiveTalkPage() {
       } catch {
         // Ignore stop errors on unmount
       }
+      stopAllAudio();
       if (typeof window !== 'undefined' && window.speechSynthesis) {
         window.speechSynthesis.onvoiceschanged = null;
-        window.speechSynthesis.cancel();
       }
     };
-  }, []);
+  }, [stopAllAudio]);
 
-  const speakText = useCallback(
+  const speakBrowserFallback = useCallback(
     (primaryText, fallbackText = '') => {
       if (typeof window === 'undefined' || !window.speechSynthesis) {
         setMood('idle');
@@ -165,75 +161,107 @@ export default function LiveTalkPage() {
 
       const cleanPrimary = String(primaryText || '').replace(/[*_#`~]+/g, '').trim();
       const cleanFallback = String(fallbackText || '').replace(/[*_#`~]+/g, '').trim();
-      if (!cleanPrimary && !cleanFallback) {
+      const textToRead = cleanPrimary || cleanFallback;
+      if (!textToRead) {
         setMood('idle');
         setStatusNote('Tap mic to speak');
         return;
       }
 
-      const runUtterance = (text, targetLang, isFallbackAttempt) => {
-        try {
-          window.speechSynthesis.cancel();
-          if (typeof window.speechSynthesis.resume === 'function') {
-            window.speechSynthesis.resume();
-          }
+      try {
+        const targetLang = getSpeechLang(language);
+        const voices =
+          voicesRef.current.length > 0 ? voicesRef.current : window.speechSynthesis.getVoices() || [];
+        const hasLocalVoice =
+          targetLang === 'en-US' ||
+          voices.some((v) => v.lang && (v.lang.toLowerCase().startsWith('ur') || v.lang.toLowerCase().startsWith('hi')));
 
-          const utter = new SpeechSynthesisUtterance(text);
-          const voices =
-            voicesRef.current.length > 0 ? voicesRef.current : window.speechSynthesis.getVoices() || [];
-          const chosenVoice = pickBoyVoice(voices, targetLang);
+        const utter = new SpeechSynthesisUtterance(!hasLocalVoice && cleanFallback ? cleanFallback : textToRead);
+        const chosen = pickFallbackVoice(voices, !hasLocalVoice && cleanFallback ? 'en-US' : targetLang);
+        utter.lang = chosen?.lang || targetLang;
+        if (chosen) utter.voice = chosen;
+        utter.pitch = 1.32;
+        utter.rate = 1.02;
 
-          utter.lang = chosenVoice?.lang || targetLang;
-          if (chosenVoice) utter.voice = chosenVoice;
-
-          // Clear, lively young-boy tuning (crisp words, playful energy)
-          utter.pitch = 1.32;
-          utter.rate = 1.02;
-          utter.volume = 1;
-
-          utter.onstart = () => {
-            if (!isMountedRef.current) return;
-            setMood('speaking');
-            setStatusNote('Speaking...');
-          };
-
-          utter.onend = () => {
-            if (!isMountedRef.current) return;
-            setMood('idle');
-            setStatusNote('Tap mic to speak');
-          };
-
-          utter.onerror = () => {
-            if (!isMountedRef.current) return;
-            if (!isFallbackAttempt && cleanFallback) {
-              runUtterance(cleanFallback, 'en-US', true);
-              return;
-            }
-            setMood('idle');
-            setStatusNote('Tap mic to speak');
-          };
-
-          window.speechSynthesis.speak(utter);
-        } catch {
+        utter.onstart = () => {
+          if (!isMountedRef.current) return;
+          setMood('speaking');
+          setStatusNote('Speaking...');
+        };
+        utter.onend = () => {
+          if (!isMountedRef.current) return;
           setMood('idle');
           setStatusNote('Tap mic to speak');
-        }
-      };
+        };
+        utter.onerror = () => {
+          if (!isMountedRef.current) return;
+          setMood('idle');
+          setStatusNote('Tap mic to speak');
+        };
 
-      const targetLang = getSpeechLang(language);
-      const voices =
-        voicesRef.current.length > 0 ? voicesRef.current : window.speechSynthesis.getVoices() || [];
-      const hasLocalScriptVoice =
-        targetLang === 'en-US' ||
-        voices.some((v) => v.lang && (v.lang.toLowerCase().startsWith('ur') || v.lang.toLowerCase().startsWith('hi')));
-
-      if (!hasLocalScriptVoice && cleanFallback) {
-        runUtterance(cleanFallback, 'en-US', true);
-      } else {
-        runUtterance(cleanPrimary || cleanFallback, targetLang, false);
+        window.speechSynthesis.speak(utter);
+      } catch {
+        setMood('idle');
+        setStatusNote('Tap mic to speak');
       }
     },
     [language]
+  );
+
+  const speakText = useCallback(
+    async (primaryText, fallbackText = '') => {
+      stopAllAudio();
+      const cleanText = String(primaryText || '').replace(/[*_#`~]+/g, '').trim();
+      if (!cleanText) {
+        setMood('idle');
+        setStatusNote('Tap mic to speak');
+        return;
+      }
+
+      try {
+        const res = await fetch(`${workerBase}/api/tts`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: cleanText, voice: TTS_VOICE }),
+        });
+
+        if (!res.ok) {
+          throw new Error(`TTS error (${res.status})`);
+        }
+
+        const data = await res.json();
+        if (!data?.audioBase64) {
+          throw new Error('No audio data');
+        }
+
+        const mime = data.mimeType || 'audio/wav';
+        const audio = new Audio(`data:${mime};base64,${data.audioBase64}`);
+        audioRef.current = audio;
+
+        audio.onplay = () => {
+          if (!isMountedRef.current) return;
+          setMood('speaking');
+          setStatusNote('Speaking...');
+        };
+        audio.onended = () => {
+          if (!isMountedRef.current) return;
+          audioRef.current = null;
+          setMood('idle');
+          setStatusNote('Tap mic to speak');
+        };
+        audio.onerror = () => {
+          if (!isMountedRef.current) return;
+          audioRef.current = null;
+          speakBrowserFallback(primaryText, fallbackText);
+        };
+
+        await audio.play();
+      } catch {
+        if (!isMountedRef.current) return;
+        speakBrowserFallback(primaryText, fallbackText);
+      }
+    },
+    [workerBase, stopAllAudio, speakBrowserFallback]
   );
 
   const sendToWorker = useCallback(
@@ -303,6 +331,7 @@ export default function LiveTalkPage() {
         if (wb) setWhiteboard(wb);
         setCorrection(fix);
         setTurnCount((c) => Math.min(MAX_TURNS, c + 1));
+        setStatusNote('Loading voice...');
         speakText(replyText, helpText);
       } catch (err) {
         if (!isMountedRef.current) return;
@@ -328,9 +357,7 @@ export default function LiveTalkPage() {
       return;
     }
 
-    if (window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
+    stopAllAudio();
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
@@ -413,9 +440,7 @@ export default function LiveTalkPage() {
     } catch {
       // Ignore stop errors
     }
-    if (typeof window !== 'undefined' && window.speechSynthesis) {
-      window.speechSynthesis.cancel();
-    }
+    stopAllAudio();
 
     const durationSeconds = Math.max(10, Math.round((Date.now() - startedAtRef.current) / 1000));
     const reviewState = {
