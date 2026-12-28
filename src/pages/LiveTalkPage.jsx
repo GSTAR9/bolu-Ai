@@ -255,8 +255,8 @@ export default function LiveTalkPage() {
         const chosen = pickFallbackVoice(voices, !hasLocalVoice && cleanFallback ? 'en-US' : targetLang);
         utter.lang = chosen?.lang || targetLang;
         if (chosen) utter.voice = chosen;
-        utter.pitch = 1.0;
-        utter.rate = 0.98;
+        utter.pitch = 1.18;
+        utter.rate = 0.96;
         utter.volume = 1;
 
         utter.onstart = () => {
