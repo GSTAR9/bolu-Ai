@@ -309,12 +309,7 @@ export default function LiveTalkPage() {
           body: JSON.stringify({ text: cleanText, voice: TTS_VOICE }),
         });
 
-        if (!res.ok) {
-          res = await fetch(`${workerBase}/api/tts`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text: cleanText, voice: TTS_VOICE }),
-          });
+        
         }
 
         if (!res.ok) throw new Error(`TTS error (${res.status})`);
@@ -353,7 +348,7 @@ export default function LiveTalkPage() {
         await audio.play();
       } catch (err) {
         if (!isMountedRef.current) return;
-        setErrorMsg(err?.message ? `Voice notice: ${err.message}` : '');
+        
         speakBrowserFallback(primaryText, fallbackText, allowAutoListen);
       }
     },
