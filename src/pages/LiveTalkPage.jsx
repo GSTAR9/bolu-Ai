@@ -252,11 +252,17 @@ export default function LiveTalkPage() {
           voices.some((v) => v.lang && (v.lang.toLowerCase().startsWith('ur') || v.lang.toLowerCase().startsWith('hi')));
 
         const utter = new SpeechSynthesisUtterance(!hasLocalVoice && cleanFallback ? cleanFallback : textToRead);
-        const chosen = pickFallbackVoice(voices, !hasLocalVoice && cleanFallback ? 'en-US' : targetLang);
+const maleVoice =
+      voices.find((v) => /asad|salman|madhur|rishi|prabhat|neeraj|hemant|daniel|alex|david|mark|google uk english male/i.test(v.name || '')) ||
+      voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('ur') && !/uzma|gul|female|woman/i.test(v.name || '')) ||
+      voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('hi') && !/swara|neerja|heera|kalpana|female|woman/i.test(v.name || '')) ||
+      voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('en') && !/zira|samantha|hazel|susan|aria|jenny|female|woman/i.test(v.name || ''));
+    const chosen = maleVoice || null;
+        
         utter.lang = chosen?.lang || targetLang;
         if (chosen) utter.voice = chosen;
-        utter.pitch = 1.18;
-        utter.rate = 0.96;
+        utter.pitch = 1.0;
+        utter.rate = 0.98;
         utter.volume = 1;
 
         utter.onstart = () => {
