@@ -309,9 +309,6 @@ export default function LiveTalkPage() {
           body: JSON.stringify({ text: cleanText, voice: TTS_VOICE }),
         });
 
-        
-        }
-
         if (!res.ok) throw new Error(`TTS error (${res.status})`);
 
         const data = await res.json();
