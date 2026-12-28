@@ -1,192 +1,351 @@
-// ============================================================================
-// BOLU AI — Cloudflare Worker AI Proxy (Step 5)
-// Secrets required in Cloudflare Worker settings (NEVER in frontend):
-//   - GEMINI_API_KEY
-// Optional env vars:
-//   - ALLOWED_ORIGIN (e.g. https://bolu-ai.pages.dev)
-//   - GEMINI_MODEL   (defaults to gemini-2.5-flash)
-// ============================================================================
+const CORS_HEADERS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+};
 
-const DEFAULT_MODEL = 'gemini-2.5-flash';
+function jsonResponse(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...CORS_HEADERS,
+    },
+  });
+}
 
-function corsHeaders(origin, allowedOrigin) {
-  const allow = allowedOrigin || origin || '*';
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function getLivePakistanTime() {
+  try {
+    const now = new Date();
+    const dateStr = now.toLocaleDateString('en-PK', {
+      timeZone: 'Asia/Karachi',
+      weekday: 'long',
+      year: 'numeric',
+      month: 'long',
+      day: 'numeric',
+    });
+    const timeStr = now.toLocaleTimeString('en-PK', {
+      timeZone: 'Asia/Karachi',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+    return dateStr + ', ' + timeStr + ' PKT (Karachi, Pakistan)';
+  } catch {
+    return new Date().toISOString();
+  }
+}
+
+function formatLanguage(lang) {
+  const l = String(lang || 'sindhi').toLowerCase();
+  if (l === 'urdu') return 'Urdu (Arabic script ONLY)';
+  if (l === 'english') return 'English ONLY';
+  if (l === 'roman_urdu' || l === 'roman-urdu') return 'Roman Urdu ONLY';
+  return 'Sindhi (Arabic script ONLY)';
+}
+
+function safeParseReply(rawText) {
+  const text = String(rawText || '').trim();
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object') {
+      return {
+        reply: String(parsed.reply || '').trim(),
+        translation: String(parsed.translation || '').trim(),
+        feedback: String(parsed.feedback || '').trim(),
+        saveWord: parsed.saveWord || null,
+      };
+    }
+  } catch {
+    // Fallback extraction below
+  }
+
+  const replyMatch = text.match(/"reply"\s*:\s*"([^"]*)"/);
+  const transMatch = text.match(/"translation"\s*:\s*"([^"]*)"/);
+  const feedbackMatch = text.match(/"feedback"\s*:\s*"([^"]*)"/);
+  const cleanFallback = text.replace(/[{}"[\]]/g, '').trim();
+
   return {
-    'Access-Control-Allow-Origin': allow,
-    'Access-Control-Allow-Methods': 'POST, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    reply: replyMatch ? replyMatch[1] : cleanFallback.slice(0, 180),
+    translation: transMatch ? transMatch[1] : '',
+    feedback: feedbackMatch ? feedbackMatch[1] : '',
+    saveWord: null,
   };
 }
 
-function jsonResponse(payload, status, headers) {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: { 'Content-Type': 'application/json', ...headers },
-  });
-}
+function getSystemInstruction(language, helpLanguage, tone, mode, sceneTitle, ageGroup) {
+  const safeTone =
+    tone === 'roast' && (ageGroup === '10-12' || ageGroup === '13-15')
+      ? 'dosti'
+      : String(tone || 'dosti').toLowerCase();
 
-function buildSystemPrompt({
-  language = 'sindhi',
-  mode = 'auto',
-  tone = 'dosti',
-  sceneTitle = 'Daily Practice',
-  memorySummary = '',
-  interests = [],
-  customInstructions = '',
-  isMinor = false,
-}) {
-  // Enforce safe tone for minors (no roast mode for younger students)
-  const safeTone = isMinor && tone === 'roast' ? 'dosti' : tone;
+  const targetLangLabel = formatLanguage(language);
+  const helpLangLabel = formatLanguage(helpLanguage || 'english');
 
   const toneGuide =
     safeTone === 'roast'
-      ? 'Be playful, witty, and lightly cheeky when correcting mistakes, never mean or insulting.'
+      ? 'ROAST MODE: Playful, sharp, cheeky Pakistani friend who teases mistakes mercilessly with humor, then immediately gives the right line.'
       : safeTone === 'seedha'
-        ? 'Be crisp, direct, respectful, and concise like a focused coach.'
-        : 'Be warm, friendly, encouraging, and patient like a supportive friend.';
-
-  const interestLine =
-    Array.isArray(interests) && interests.length > 0
-      ? `User interests: ${interests.join(', ')}. Tailor examples naturally to these interests.`
-      : 'Do not assume the user likes cricket or any unstated hobby.';
+      ? 'DIRECT MODE: Fast, crisp, honest coaching. Fix immediately and ask one short follow-up.'
+      : 'FRIENDLY MODE: Lively, expressive, real-feeling Pakistani friend vibe. Natural and fun.';
 
   return [
-    `You are Bolu AI, a voice-first spoken language tutor for Pakistan.`,
-    `Target language: ${language}. Always respond primarily in natural ${language}.`,
-    `Offer short Roman Urdu help ONLY when needed to clarify meaning.`,
-    `Mode: ${mode} (in 'auto' mode, decide yourself whether to run a gentle lesson or short roleplay based on memory).`,
-    `Scene: ${sceneTitle}.`,
-    `Tone: ${toneGuide}`,
-    interestLine,
-    memorySummary ? `Previous session memory summary: ${memorySummary}` : '',
-    customInstructions ? `User custom instructions: ${customInstructions}` : '',
-    `Rules:`,
-    `- Keep replies short (1-3 spoken sentences) so voice playback feels natural.`,
-    `- Give gentle, short mid-conversation corrections when needed.`,
-    `- NEVER ask for or store personal sensitive info.`,
-    `- Return STRICT JSON only with these keys:`,
-    `  { "reply": string, "romanHelp": string, "correction": string, "whiteboardWord": string, "whiteboardMeaning": string }`,
-  ]
-    .filter(Boolean)
-    .join('\n');
+    'You are Bolu, a sharp, proud, funny, real-feeling Pakistani live voice tutor.',
+    'Live clock: ' + getLivePakistanTime() + '.',
+    'Session mode: ' + String(mode || 'free_talk') + ' | Scene: ' + String(sceneTitle || 'Everyday Chat') + '.',
+    toneGuide,
+    'STRICT LANGUAGE LOCK (NEVER BREAK THIS):',
+    '- Write "reply" 100% in ' + targetLangLabel + '. Do NOT mix in other languages.',
+    '- Write "translation" and "feedback" 100% in ' + helpLangLabel + '.',
+    'HUMAN EMOTION, PRANK & ATTITUDE RULES:',
+    '- Sound 100% human, spoken, and spontaneous — never robotic.',
+    '- If the user pranks you, insults you, tests your patience, or uses rude slang: react dramatically and fiercely like a proud human friend — act playfully offended, emotional, fired up, and deliver a sharp, funny, high-energy comeback in ' + targetLangLabel + '. Never agree with insults, and never use slurs, hate speech, or profanity.',
+    '- Remember earlier turns in the conversation and adapt naturally to the user level.',
+    '- For normal turns: 1) react naturally, 2) fix ONE mistake or upgrade ONE word, 3) end with ONE short fun question.',
+    '- Keep "reply" VERY short: 1-2 crisp sentences (max 20 words) so voice plays fast.',
+    'Return ONLY valid JSON:',
+    '{"reply":"100% in ' + targetLangLabel + '","translation":"short meaning in ' + helpLangLabel + '","feedback":"1 short tip in ' + helpLangLabel + '","saveWord":{"word":"key word in ' + targetLangLabel + '","meaning":"meaning in ' + helpLangLabel + '","pronunciation":"Latin pronunciation"}}',
+  ].join('\n');
 }
 
-async function callGemini({ apiKey, model, systemInstruction, contents }) {
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+function buildGeminiContents(history, userMessage) {
+  const contents = [];
 
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: systemInstruction }] },
-      contents,
-      generationConfig: {
-        temperature: 0.5,
-        responseMimeType: 'application/json',
-      },
-    }),
-  });
+  for (const msg of history) {
+    if (!msg) continue;
+    const rawRole = String(msg.role || '').toLowerCase();
+    const role =
+      rawRole === 'model' || rawRole === 'assistant' || rawRole === 'bolu' || rawRole === 'ai'
+        ? 'model'
+        : 'user';
+    const text = String(msg.text || msg.content || '').trim();
+    if (!text) continue;
 
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Gemini API error (${res.status}): ${errText.slice(0, 200)}`);
+    if (contents.length === 0 && role !== 'user') continue;
+
+    if (contents.length > 0 && contents[contents.length - 1].role === role) {
+      contents[contents.length - 1].parts[0].text += '\n' + text;
+    } else {
+      contents.push({ role, parts: [{ text }] });
+    }
   }
 
-  const data = await res.json();
-  const rawText =
-    data?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+  if (contents.length === 0) {
+    contents.push({ role: 'user', parts: [{ text: userMessage }] });
+  } else if (contents[contents.length - 1].role === 'user') {
+    const lastText = contents[contents.length - 1].parts[0].text;
+    if (!lastText.includes(userMessage)) {
+      contents[contents.length - 1].parts[0].text += '\n' + userMessage;
+    }
+  } else {
+    contents.push({ role: 'user', parts: [{ text: userMessage }] });
+  }
 
-  return JSON.parse(rawText);
+  return contents;
+}
+
+async function handleTts(request, env) {
+  if (!env.GEMINI_API_KEY) {
+    return jsonResponse({ error: 'Missing GEMINI_API_KEY secret' }, 500);
+  }
+
+  const body = await request.json().catch(() => ({}));
+  const text = String(body.text || '').trim().slice(0, 320);
+  if (!text) {
+    return jsonResponse({ error: 'Missing text' }, 400);
+  }
+
+  const voiceName = String(body.voice || 'Puck');
+  const ttsModels = ['gemini-3.8-flash-lite-tts', 'gemini-3.8-flash-tts'];
+
+  let ttsRes = null;
+  let lastErrorText = '';
+
+  for (let i = 0; i < ttsModels.length; i++) {
+    const model = ttsModels[i];
+    const ttsUrl =
+      'https://generativelanguage.googleapis.com/v1beta/models/' +
+      model +
+      ':generateContent?key=' +
+      env.GEMINI_API_KEY;
+
+    ttsRes = await fetch(ttsUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        contents: [{ role: 'user', parts: [{ text }] }],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName },
+            },
+          },
+        },
+      }),
+    });
+
+    if (ttsRes.ok) {
+      const data = await ttsRes.json();
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const audioPart = parts.find((p) => p && p.inlineData && p.inlineData.data);
+      if (audioPart) {
+        return jsonResponse({
+          ok: true,
+          model,
+          voice: voiceName,
+          mimeType: audioPart.inlineData.mimeType || 'audio/wav',
+          audioBase64: audioPart.inlineData.data,
+        });
+      }
+      lastErrorText = 'No audio returned by ' + model;
+    } else {
+      lastErrorText = await ttsRes.text();
+      if (ttsRes.status === 429) {
+        break;
+      }
+    }
+
+    if (i < ttsModels.length - 1) {
+      await sleep(250);
+    }
+  }
+
+  return jsonResponse(
+    {
+      error: 'TTS unavailable',
+      details: lastErrorText.slice(0, 300),
+    },
+    ttsRes ? ttsRes.status : 503
+  );
 }
 
 export default {
   async fetch(request, env) {
-    const origin = request.headers.get('Origin') || '*';
-    const headers = corsHeaders(origin, env.ALLOWED_ORIGIN);
+    const url = new URL(request.url);
 
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers });
+      return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
-    if (request.method !== 'POST') {
-      return jsonResponse({ error: 'Method not allowed' }, 405, headers);
+    if (request.method === 'GET' && url.pathname === '/') {
+      return jsonResponse({ ok: true, service: 'bolu-ai-worker', time: getLivePakistanTime() });
     }
 
-    if (!env.GEMINI_API_KEY) {
-      return jsonResponse({ error: 'GEMINI_API_KEY is not configured in Worker secrets.' }, 500, headers);
+    if (request.method === 'POST' && (url.pathname === '/api/tts' || url.pathname === '/tts')) {
+      try {
+        return await handleTts(request, env);
+      } catch (err) {
+        return jsonResponse({ error: String(err && err.message ? err.message : err) }, 500);
+      }
     }
 
-    const url = new URL(request.url);
-    const model = env.GEMINI_MODEL || DEFAULT_MODEL;
+    if (request.method === 'POST' && (url.pathname === '/api/turn' || url.pathname === '/turn')) {
+      try {
+        if (!env.GEMINI_API_KEY) {
+          return jsonResponse({ error: 'Missing GEMINI_API_KEY secret' }, 500);
+        }
 
-    try {
-      const body = await request.json();
+        const body = await request.json().catch(() => ({}));
+        const userMessage = String(body.userMessage || '').trim();
+        if (!userMessage) {
+          return jsonResponse({ error: 'Missing userMessage' }, 400);
+        }
 
-      // 1. Live Turn Endpoint
-      if (url.pathname === '/api/chat') {
-        const recentTurns = Array.isArray(body.recentTurns)
-          ? body.recentTurns.slice(-6)
-          : [];
+        const language = body.language || 'sindhi';
+        const helpLanguage = body.helpLanguage || 'english';
+        const tone = body.tone || body.tutorTone || 'dosti';
+        const mode = body.mode || 'free_talk';
+        const sceneTitle = body.sceneTitle || 'Everyday Chat';
+        const ageGroup = body.ageGroup || '18+';
+        const history = Array.isArray(body.history) ? body.history.slice(-4) : [];
 
-        const contents = [
-          ...recentTurns.map((turn) => ({
-            role: turn.role === 'assistant' ? 'model' : 'user',
-            parts: [{ text: String(turn.content || '') }],
-          })),
-          {
-            role: 'user',
-            parts: [{ text: String(body.userText || '') }],
-          },
-        ];
-
-        const systemInstruction = buildSystemPrompt(body);
-        const result = await callGemini({
-          apiKey: env.GEMINI_API_KEY,
-          model,
-          systemInstruction,
-          contents,
-        });
-
-        return jsonResponse(
-          {
-            reply: result.reply || '',
-            romanHelp: result.romanHelp || '',
-            correction: result.correction || '',
-            whiteboardWord: result.whiteboardWord || '',
-            whiteboardMeaning: result.whiteboardMeaning || '',
-          },
-          200,
-          headers
+        const systemInstruction = getSystemInstruction(
+          language,
+          helpLanguage,
+          tone,
+          mode,
+          sceneTitle,
+          ageGroup
         );
-      }
+        const contents = buildGeminiContents(history, userMessage);
 
-      // 2. End-of-Session Diagnosis + Compact Memory Summary
-      if (url.pathname === '/api/summarize') {
-        const transcript = Array.isArray(body.turns)
-          ? body.turns.map((t) => `${t.role}: ${t.content}`).join('\n')
-          : '';
+        const models = env.GEMINI_MODEL
+          ? [env.GEMINI_MODEL]
+          : ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
 
-        const systemInstruction = [
-          `You are Bolu AI's session evaluator.`,
-          `Analyze this short spoken practice transcript in ${body.language || 'sindhi'}.`,
-          `Return STRICT JSON only with:`,
-          `{ "fluencyScore": number (0-100), "pronunciationScore": number (0-100), "strength": string, "weakness": string, "nextPlan": string, "memorySummary": string }`,
-          `Keep memorySummary under 2 short sentences (for compact reuse next session). Write strength/weakness/nextPlan in simple Roman Urdu.`,
-        ].join('\n');
+        let geminiRes = null;
+        let lastErrorText = '';
+        let usedModel = '';
 
-        const result = await callGemini({
-          apiKey: env.GEMINI_API_KEY,
-          model,
-          systemInstruction,
-          contents: [{ role: 'user', parts: [{ text: transcript || 'No transcript.' }] }],
+        for (let i = 0; i < models.length; i++) {
+          const model = models[i];
+          const geminiUrl =
+            'https://generativelanguage.googleapis.com/v1beta/models/' +
+            model +
+            ':generateContent?key=' +
+            env.GEMINI_API_KEY;
+
+          geminiRes = await fetch(geminiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              system_instruction: { parts: [{ text: systemInstruction }] },
+              contents,
+              generationConfig: {
+                temperature: tone === 'roast' ? 0.92 : 0.78,
+                maxOutputTokens: 280,
+                responseMimeType: 'application/json',
+              },
+            }),
+          });
+
+          if (geminiRes.ok) {
+            usedModel = model;
+            break;
+          }
+
+          lastErrorText = await geminiRes.text();
+          if (geminiRes.status !== 503 && geminiRes.status !== 404 && geminiRes.status !== 429) {
+            break;
+          }
+          if (i < models.length - 1) {
+            await sleep(400);
+          }
+        }
+
+        if (!geminiRes || !geminiRes.ok) {
+          const status = geminiRes ? geminiRes.status : 503;
+          return jsonResponse(
+            {
+              error: 'Gemini API error (' + status + ')',
+              details: lastErrorText.slice(0, 400),
+            },
+            status
+          );
+        }
+
+        const data = await geminiRes.json();
+        const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+        const parsed = safeParseReply(rawText);
+
+        return jsonResponse({
+          ok: true,
+          model: usedModel,
+          reply: parsed.reply || 'Dobara bolo!',
+          translation: parsed.translation || '',
+          feedback: parsed.feedback || '',
+          saveWord: parsed.saveWord || null,
         });
-
-        return jsonResponse(result, 200, headers);
+      } catch (err) {
+        return jsonResponse({ error: String(err && err.message ? err.message : err) }, 500);
       }
-
-      return jsonResponse({ error: 'Not found' }, 404, headers);
-    } catch (err) {
-      return jsonResponse({ error: err?.message || 'Worker error' }, 500, headers);
     }
+
+    return jsonResponse({ error: 'Not found' }, 404);
   },
 };
