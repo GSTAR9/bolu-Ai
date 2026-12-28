@@ -336,14 +336,20 @@ export default function LiveTalkPage() {
             setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
           }
         };
-        audio.onerror = () => {
+                audio.onerror = () => {
           if (!isMountedRef.current) return;
           stopAllAudio();
-setMood('idle');
-setStatusNote('Voice busy — tap Replay');
-          
-        speakBrowserFallback(primaryText, fallbackText, allowAutoListen);
+          setMood('idle');
+          setStatusNote('Voice busy — tap Replay');
+        };
+
+        await audio.play();
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        setMood('idle');
+        setStatusNote('Voice busy — tap Replay');
       }
+      
     },
     [workerBase, clearTimers, stopRecognition, stopAllAudio, speakBrowserFallback, scheduleAutoListen]
   );
