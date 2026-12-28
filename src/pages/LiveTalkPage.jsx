@@ -368,47 +368,6 @@ const maleVoice =
 
       clearTimers();
       stopRecognition();
-      
-        if (!data?.audioBase64) throw new Error('No audio data');
-
-        const blobUrl = base64ToBlobUrl(data.audioBase64, data.mimeType || 'audio/wav');
-        audioBlobUrlRef.current = blobUrl;
-
-        const audio = new Audio(blobUrl);
-        audio.volume = 1;
-        audio.preload = 'auto';
-        audioRef.current = audio;
-
-        audio.onplay = () => {
-          if (!isMountedRef.current) return;
-          setMood('speaking');
-          setStatusNote('Speaking...');
-        };
-        audio.onended = () => {
-          if (!isMountedRef.current) return;
-          stopAllAudio();
-          if (allowAutoListen) scheduleAutoListen();
-                    else {
-            setMood('idle');
-            setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
-          }
-        };
-        audio.onerror = () => {
-          if (!isMountedRef.current) return;
-          stopAllAudio();
-          speakBrowserFallback(primaryText, fallbackText, allowAutoListen);
-        };
-
-        await audio.play();
-      } catch (err) {
-        if (!isMountedRef.current) return;
-        speakBrowserFallback(primaryText, fallbackText, allowAutoListen);
-      }
-    },
-    
-
-      clearTimers();
-      stopRecognition();
       setMood('thinking');
       setStatusNote('Thinking...');
       setErrorMsg('');
