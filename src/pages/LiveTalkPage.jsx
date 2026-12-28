@@ -87,13 +87,16 @@ export default function LiveTalkPage() {
 
   const initial = getInitialGreeting(language, sceneTitle);
 
-  const [mood, setMood] = useState('idle');
+  const [mood, setMood] = useState('idle'); // idle | listening | thinking | speaking
   const [caption, setCaption] = useState(initial.reply);
   const [subCaption, setSubCaption] = useState(initial.romanHelp);
   const [whiteboard, setWhiteboard] = useState(initial.whiteboard);
   const [correction, setCorrection] = useState('');
   const [captionsOn, setCaptionsOn] = useState(true);
   const [wbOpen, setWbOpen] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [typeOpen, setTypeOpen] = useState(false);
+  const [typedText, setTypedText] = useState('');
   const [turnCount, setTurnCount] = useState(0);
   const [savedWordsCount, setSavedWordsCount] = useState(0);
   const [statusNote, setStatusNote] = useState('Tap mic to speak');
@@ -103,6 +106,7 @@ export default function LiveTalkPage() {
   const historyRef = useRef([]);
   const recognitionRef = useRef(null);
   const silenceTimerRef = useRef(null);
+  const autoListenTimerRef = useRef(null);
   const transcriptBufRef = useRef('');
   const finalBufRef = useRef('');
   const sentRef = useRef(false);
@@ -110,13 +114,36 @@ export default function LiveTalkPage() {
   const startedAtRef = useRef(Date.now());
   const isMountedRef = useRef(true);
   const voicesRef = useRef([]);
+  const isMutedRef = useRef(false);
+  const turnCountRef = useRef(0);
+  const startListeningRef = useRef(() => {});
 
   const workerBase = (import.meta.env.VITE_WORKER_URL || DEFAULT_WORKER_URL).replace(/\/+$/, '');
 
-  const clearSilenceTimer = useCallback(() => {
+  useEffect(() => {
+    isMutedRef.current = isMuted;
+  }, [isMuted]);
+
+  useEffect(() => {
+    turnCountRef.current = turnCount;
+  }, [turnCount]);
+
+  const clearTimers = useCallback(() => {
     if (silenceTimerRef.current) {
       clearTimeout(silenceTimerRef.current);
       silenceTimerRef.current = null;
+    }
+    if (autoListenTimerRef.current) {
+      clearTimeout(autoListenTimerRef.current);
+      autoListenTimerRef.current = null;
+    }
+  }, []);
+
+  const stopRecognition = useCallback(() => {
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // Ignore stop errors
     }
   }, []);
 
@@ -135,6 +162,22 @@ export default function LiveTalkPage() {
     }
   }, []);
 
+  const scheduleAutoListen = useCallback(() => {
+    if (!isMountedRef.current || isMutedRef.current || turnCountRef.current >= MAX_TURNS) {
+      setMood('idle');
+      setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
+      return;
+    }
+    setMood('idle');
+    setStatusNote('Listening next...');
+    if (autoListenTimerRef.current) clearTimeout(autoListenTimerRef.current);
+    autoListenTimerRef.current = setTimeout(() => {
+      if (isMountedRef.current && !isMutedRef.current) {
+        startListeningRef.current();
+      }
+    }, 450);
+  }, []);
+
   useEffect(() => {
     isMountedRef.current = true;
 
@@ -151,24 +194,23 @@ export default function LiveTalkPage() {
 
     return () => {
       isMountedRef.current = false;
-      clearSilenceTimer();
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // Ignore stop errors on unmount
-      }
+      clearTimers();
+      stopRecognition();
       stopAllAudio();
       if (typeof window !== 'undefined' && window.speechSynthesis) {
         window.speechSynthesis.onvoiceschanged = null;
       }
     };
-  }, [stopAllAudio, clearSilenceTimer]);
+  }, [stopAllAudio, stopRecognition, clearTimers]);
 
   const speakBrowserFallback = useCallback(
-    (primaryText, fallbackText = '') => {
+    (primaryText, fallbackText = '', allowAutoListen = true) => {
       if (typeof window === 'undefined' || !window.speechSynthesis) {
-        setMood('idle');
-        setStatusNote('Tap mic to speak');
+        if (allowAutoListen) scheduleAutoListen();
+        else {
+          setMood('idle');
+          setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
+        }
         return;
       }
 
@@ -177,7 +219,7 @@ export default function LiveTalkPage() {
       const textToRead = cleanPrimary || cleanFallback;
       if (!textToRead) {
         setMood('idle');
-        setStatusNote('Tap mic to speak');
+        setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
         return;
       }
 
@@ -203,31 +245,34 @@ export default function LiveTalkPage() {
         };
         utter.onend = () => {
           if (!isMountedRef.current) return;
-          setMood('idle');
-          setStatusNote('Tap mic to speak');
+          if (allowAutoListen) scheduleAutoListen();
+          else {
+            setMood('idle');
+            setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
+          }
         };
         utter.onerror = () => {
           if (!isMountedRef.current) return;
           setMood('idle');
-          setStatusNote('Tap mic to speak');
+          setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
         };
 
         window.speechSynthesis.speak(utter);
       } catch {
         setMood('idle');
-        setStatusNote('Tap mic to speak');
+        setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
       }
     },
-    [language]
+    [language, scheduleAutoListen]
   );
 
   const speakText = useCallback(
-    async (primaryText, fallbackText = '') => {
+    async (primaryText, fallbackText = '', allowAutoListen = true) => {
       stopAllAudio();
       const cleanText = String(primaryText || '').replace(/[*_#`~]+/g, '').trim();
       if (!cleanText) {
         setMood('idle');
-        setStatusNote('Tap mic to speak');
+        setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
         return;
       }
 
@@ -246,14 +291,10 @@ export default function LiveTalkPage() {
           });
         }
 
-        if (!res.ok) {
-          throw new Error(`TTS error (${res.status})`);
-        }
+        if (!res.ok) throw new Error(`TTS error (${res.status})`);
 
         const data = await res.json();
-        if (!data?.audioBase64) {
-          throw new Error('No audio data');
-        }
+        if (!data?.audioBase64) throw new Error('No audio data');
 
         const mime = data.mimeType || 'audio/wav';
         const audio = new Audio(`data:${mime};base64,${data.audioBase64}`);
@@ -267,22 +308,25 @@ export default function LiveTalkPage() {
         audio.onended = () => {
           if (!isMountedRef.current) return;
           audioRef.current = null;
-          setMood('idle');
-          setStatusNote('Tap mic to speak');
+          if (allowAutoListen) scheduleAutoListen();
+          else {
+            setMood('idle');
+            setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
+          }
         };
         audio.onerror = () => {
           if (!isMountedRef.current) return;
           audioRef.current = null;
-          speakBrowserFallback(primaryText, fallbackText);
+          speakBrowserFallback(primaryText, fallbackText, allowAutoListen);
         };
 
         await audio.play();
       } catch {
         if (!isMountedRef.current) return;
-        speakBrowserFallback(primaryText, fallbackText);
+        speakBrowserFallback(primaryText, fallbackText, allowAutoListen);
       }
     },
-    [workerBase, stopAllAudio, speakBrowserFallback]
+    [workerBase, stopAllAudio, speakBrowserFallback, scheduleAutoListen]
   );
 
   const sendToWorker = useCallback(
@@ -290,10 +334,12 @@ export default function LiveTalkPage() {
       const cleaned = String(spokenText || '').trim();
       if (!cleaned) {
         setMood('idle');
-        setStatusNote('Tap mic to speak');
+        setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
         return;
       }
 
+      clearTimers();
+      stopRecognition();
       setMood('thinking');
       setStatusNote('Thinking...');
       setErrorMsg('');
@@ -321,9 +367,7 @@ export default function LiveTalkPage() {
           }),
         });
 
-        if (!res.ok) {
-          throw new Error(`Worker error (${res.status})`);
-        }
+        if (!res.ok) throw new Error(`Worker error (${res.status})`);
 
         const data = await res.json();
         const replyText =
@@ -353,7 +397,7 @@ export default function LiveTalkPage() {
         setCorrection(fix);
         setTurnCount((c) => Math.min(MAX_TURNS, c + 1));
         setStatusNote('Loading voice...');
-        speakText(replyText, helpText);
+        speakText(replyText, helpText, true);
       } catch (err) {
         if (!isMountedRef.current) return;
         setErrorMsg(err?.message || 'Could not reach live AI worker.');
@@ -361,37 +405,43 @@ export default function LiveTalkPage() {
         setStatusNote('Tap mic to retry');
       }
     },
-    [workerBase, language, helpLanguage, mode, sceneTitle, tutorTone, ageGroup, profile, speakText]
+    [
+      workerBase,
+      language,
+      helpLanguage,
+      mode,
+      sceneTitle,
+      tutorTone,
+      ageGroup,
+      profile,
+      speakText,
+      clearTimers,
+      stopRecognition,
+    ]
   );
 
   const finalizeListening = useCallback(() => {
-    clearSilenceTimer();
+    clearTimers();
     if (sentRef.current) return;
     const text = transcriptBufRef.current.trim();
     sentRef.current = true;
-    try {
-      recognitionRef.current?.stop();
-    } catch {
-      // Ignore stop errors
-    }
+    stopRecognition();
     if (text) {
       sendToWorker(text);
     } else if (isMountedRef.current) {
       setMood('idle');
-      setStatusNote('Tap mic to speak');
+      setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
     }
-  }, [clearSilenceTimer, sendToWorker]);
+  }, [clearTimers, sendToWorker, stopRecognition]);
 
-  function handleMicTap() {
-    if (typeof window === 'undefined') return;
-
-    if (mood === 'listening') {
-      finalizeListening();
+  const startListening = useCallback(() => {
+    if (typeof window === 'undefined' || isMutedRef.current) {
+      setStatusNote('Mic muted');
       return;
     }
 
     stopAllAudio();
-    clearSilenceTimer();
+    clearTimers();
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
@@ -414,11 +464,11 @@ export default function LiveTalkPage() {
     recognition.onstart = () => {
       if (!isMountedRef.current) return;
       setMood('listening');
-      setStatusNote('Listening... (tap again to send)');
+      setStatusNote('Listening... (tap to send)');
     };
 
     recognition.onresult = (event) => {
-      if (!isMountedRef.current || sentRef.current) return;
+      if (!isMountedRef.current || sentRef.current || isMutedRef.current) return;
 
       let interim = '';
       let finalChunk = finalBufRef.current;
@@ -438,7 +488,7 @@ export default function LiveTalkPage() {
 
       if (fullText) {
         setSubCaption(`You: "${fullText}"`);
-        clearSilenceTimer();
+        if (silenceTimerRef.current) clearTimeout(silenceTimerRef.current);
         silenceTimerRef.current = setTimeout(() => {
           finalizeListening();
         }, SILENCE_SEND_MS);
@@ -453,9 +503,9 @@ export default function LiveTalkPage() {
       if (!sentRef.current && transcriptBufRef.current.trim()) {
         finalizeListening();
       } else {
-        clearSilenceTimer();
+        clearTimers();
         setMood('idle');
-        setStatusNote('Tap mic to speak');
+        setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
       }
     };
 
@@ -464,9 +514,9 @@ export default function LiveTalkPage() {
       if (transcriptBufRef.current.trim()) {
         finalizeListening();
       } else {
-        clearSilenceTimer();
+        clearTimers();
         setMood('idle');
-        setStatusNote('Tap mic to speak');
+        setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
       }
     };
 
@@ -476,6 +526,49 @@ export default function LiveTalkPage() {
       setMood('idle');
       setStatusNote('Tap mic to speak');
     }
+  }, [language, stopAllAudio, clearTimers, finalizeListening]);
+
+  useEffect(() => {
+    startListeningRef.current = startListening;
+  }, [startListening]);
+
+  function handleMicTap() {
+    if (isMuted) {
+      setIsMuted(false);
+      isMutedRef.current = false;
+      startListening();
+      return;
+    }
+    if (mood === 'listening') {
+      finalizeListening();
+      return;
+    }
+    startListening();
+  }
+
+  function handleToggleMute() {
+    const nextMuted = !isMuted;
+    setIsMuted(nextMuted);
+    isMutedRef.current = nextMuted;
+    if (nextMuted) {
+      clearTimers();
+      stopRecognition();
+      if (mood === 'listening') {
+        setMood('idle');
+      }
+      setStatusNote('Mic muted');
+    } else if (mood === 'idle') {
+      setStatusNote('Tap mic to speak');
+    }
+  }
+
+  function handleSendTyped(e) {
+    e.preventDefault();
+    const msg = typedText.trim();
+    if (!msg) return;
+    setTypedText('');
+    setTypeOpen(false);
+    sendToWorker(msg);
   }
 
   async function handleSaveWord() {
@@ -504,12 +597,8 @@ export default function LiveTalkPage() {
   }
 
   async function handleEndCall() {
-    clearSilenceTimer();
-    try {
-      recognitionRef.current?.stop();
-    } catch {
-      // Ignore stop errors
-    }
+    clearTimers();
+    stopRecognition();
     stopAllAudio();
 
     const durationSeconds = Math.max(10, Math.round((Date.now() - startedAtRef.current) / 1000));
@@ -568,7 +657,7 @@ export default function LiveTalkPage() {
     mood === 'listening'
       ? 'radial-gradient(circle, rgba(127,200,169,0.34) 0%, rgba(127,200,169,0.08) 56%, transparent 74%)'
       : mood === 'speaking'
-        ? 'radial-gradient(circle, rgba(230,213,184,0.40) 0%, rgba(166,124,82,0.14) 56%, transparent 74%)'
+        ? 'radial-gradient(circle, rgba(230,213,184,0.44) 0%, rgba(166,124,82,0.16) 56%, transparent 74%)'
         : 'radial-gradient(circle, rgba(230,213,184,0.22) 0%, rgba(166,124,82,0.06) 56%, transparent 74%)';
 
   const mouthPath =
@@ -581,8 +670,8 @@ export default function LiveTalkPage() {
           : 'M72 99 Q80 105 88 99';
 
   const callBtnBase = {
-    width: '58px',
-    height: '58px',
+    width: '52px',
+    height: '52px',
     borderRadius: '50%',
     border: '1px solid var(--border-subtle)',
     backgroundColor: 'var(--bg-surface)',
@@ -617,10 +706,15 @@ export default function LiveTalkPage() {
           0%, 44%, 48%, 100% { transform: scaleY(1); }
           46% { transform: scaleY(0.12); }
         }
+        @keyframes boluPulseRing {
+          0% { transform: scale(0.92); opacity: 0.65; }
+          100% { transform: scale(1.26); opacity: 0; }
+        }
         .bolu-idle-float { animation: boluFloat 4.2s ease-in-out infinite; }
         .bolu-eye { transform-box: fill-box; transform-origin: center; animation: boluBlink 4.6s ease-in-out infinite; }
+        .bolu-pulse-ring { animation: boluPulseRing 1.45s ease-out infinite; }
         @media (prefers-reduced-motion: reduce) {
-          .bolu-idle-float, .bolu-eye { animation: none; }
+          .bolu-idle-float, .bolu-eye, .bolu-pulse-ring { animation: none; }
         }
       `}</style>
 
@@ -683,7 +777,11 @@ export default function LiveTalkPage() {
             fontSize: '11px',
             letterSpacing: '0.12em',
             textTransform: 'uppercase',
-            color: mood === 'listening' ? 'var(--success)' : 'var(--accent-primary)',
+            color: isMuted
+              ? 'var(--warning)'
+              : mood === 'listening'
+                ? 'var(--success)'
+                : 'var(--accent-primary)',
             border: '1px solid var(--border-luxury)',
             backgroundColor: 'var(--bg-surface)',
             padding: '5px 14px',
@@ -705,14 +803,29 @@ export default function LiveTalkPage() {
             }
           }}
           style={{
-            width: '204px',
-            height: '204px',
+            width: '212px',
+            height: '212px',
             position: 'relative',
             display: 'grid',
             placeItems: 'center',
             cursor: 'pointer',
           }}
         >
+          {(mood === 'speaking' || mood === 'listening') && (
+            <div
+              className="bolu-pulse-ring"
+              style={{
+                position: 'absolute',
+                inset: '14px',
+                borderRadius: '50%',
+                border:
+                  mood === 'listening'
+                    ? '2px solid rgba(127,200,169,0.55)'
+                    : '2px solid rgba(230,213,184,0.55)',
+                pointerEvents: 'none',
+              }}
+            />
+          )}
           <div
             style={{
               position: 'absolute',
@@ -762,13 +875,25 @@ export default function LiveTalkPage() {
           </svg>
         </div>
 
+        {/* Live caption — tap to replay voice */}
         <div
+          role="button"
+          tabIndex={0}
+          aria-label="Tap to replay Bolu voice"
+          onClick={() => speakText(caption, subCaption, false)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              speakText(caption, subCaption, false);
+            }
+          }}
           style={{
             minHeight: '78px',
             width: '100%',
             maxWidth: '370px',
             textAlign: 'center',
             padding: '0 8px',
+            cursor: 'pointer',
             opacity: captionsOn ? 1 : 0,
             transition: 'opacity 200ms ease-out',
           }}
@@ -790,6 +915,9 @@ export default function LiveTalkPage() {
               {subCaption}
             </p>
           )}
+          <span style={{ display: 'inline-block', marginTop: '4px', fontSize: '10.5px', color: 'var(--accent-bronze)' }}>
+            Tap reply to replay
+          </span>
         </div>
 
         {errorMsg && (
@@ -818,7 +946,7 @@ export default function LiveTalkPage() {
             borderRadius: '20px',
             padding: '16px',
             border: '1px solid var(--accent-bronze)',
-            marginBottom: '14px',
+            marginBottom: '12px',
             boxShadow: '0 14px 34px rgba(0,0,0,0.42)',
           }}
         >
@@ -868,45 +996,132 @@ export default function LiveTalkPage() {
         </section>
       )}
 
-      <footer>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '16px' }}>
-          <button
-            type="button"
-            aria-label="Toggle whiteboard"
-            onClick={() => setWbOpen((v) => !v)}
+      {typeOpen && (
+        <form
+          onSubmit={handleSendTyped}
+          style={{
+            display: 'flex',
+            gap: '8px',
+            marginBottom: '12px',
+          }}
+        >
+          <input
+            type="text"
+            value={typedText}
+            onChange={(e) => setTypedText(e.target.value)}
+            placeholder="Type your message..."
             style={{
-              ...callBtnBase,
-              borderColor: wbOpen ? 'var(--accent-primary)' : 'var(--border-subtle)',
-              backgroundColor: wbOpen ? 'rgba(230,213,184,0.16)' : 'var(--bg-surface)',
-              color: wbOpen ? 'var(--accent-primary)' : 'var(--text-primary)',
+              flex: 1,
+              height: '44px',
+              borderRadius: '999px',
+              border: '1px solid var(--border-luxury)',
+              backgroundColor: 'var(--bg-surface)',
+              color: 'var(--text-primary)',
+              padding: '0 16px',
+              fontSize: '14px',
+              outline: 'none',
+            }}
+          />
+          <button
+            type="submit"
+            style={{
+              height: '44px',
+              padding: '0 18px',
+              borderRadius: '999px',
+              border: 'none',
+              backgroundColor: 'var(--accent-primary)',
+              color: '#130E16',
+              fontWeight: 600,
+              fontSize: '13.5px',
+              cursor: 'pointer',
             }}
           >
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
-              <rect x="3" y="4" width="18" height="12" rx="2" />
-              <line x1="8" x2="16" y1="20" y2="20" />
-              <line x1="12" x2="12" y1="16" y2="20" />
-            </svg>
+            Send
           </button>
+        </form>
+      )}
 
+      <footer>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '12px' }}>
+          {/* Mute / Unmute */}
           <button
             type="button"
-            aria-label="Speak or stop listening"
+            aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
+            onClick={handleToggleMute}
+            style={{
+              ...callBtnBase,
+              borderColor: isMuted ? 'var(--warning)' : 'var(--border-subtle)',
+              backgroundColor: isMuted ? 'rgba(229,185,118,0.18)' : 'var(--bg-surface)',
+              color: isMuted ? 'var(--warning)' : 'var(--text-primary)',
+            }}
+          >
+            {isMuted ? (
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="2" x2="22" y1="2" y2="22" />
+                <path d="M18.89 13.23A7.12 7.12 0 0 0 19 12v-2" />
+                <path d="M5 10v2a7 7 0 0 0 12 5" />
+                <path d="M15 9.34V5a3 3 0 0 0-5.68-1.33" />
+                <path d="M9 9v3a3 3 0 0 0 5.12 2.12" />
+                <line x1="12" x2="12" y1="19" y2="22" />
+              </svg>
+            ) : (
+              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
+                <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
+                <line x1="12" x2="12" y1="19" y2="22" />
+              </svg>
+            )}
+          </button>
+
+          {/* Live Mic (Primary) */}
+          <button
+            type="button"
+            aria-label="Speak or send"
             onClick={handleMicTap}
             style={{
               ...callBtnBase,
-              borderColor: mood === 'listening' ? 'var(--success)' : 'var(--accent-primary)',
-              backgroundColor: mood === 'listening' ? 'var(--success)' : 'var(--accent-primary)',
-              color: '#130E16',
+              width: '58px',
+              height: '58px',
+              borderColor: isMuted
+                ? 'var(--border-subtle)'
+                : mood === 'listening'
+                  ? 'var(--success)'
+                  : 'var(--accent-primary)',
+              backgroundColor: isMuted
+                ? 'var(--bg-elevated)'
+                : mood === 'listening'
+                  ? 'var(--success)'
+                  : 'var(--accent-primary)',
+              color: isMuted ? 'var(--text-muted)' : '#130E16',
               transform: mood === 'listening' ? 'scale(1.08)' : 'scale(1)',
             }}
           >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
               <path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" />
               <path d="M19 10v2a7 7 0 0 1-14 0v-2" />
               <line x1="12" x2="12" y1="19" y2="22" />
             </svg>
           </button>
 
+          {/* Type Box Toggle */}
+          <button
+            type="button"
+            aria-label="Toggle typing input"
+            onClick={() => setTypeOpen((v) => !v)}
+            style={{
+              ...callBtnBase,
+              borderColor: typeOpen ? 'var(--accent-primary)' : 'var(--border-subtle)',
+              backgroundColor: typeOpen ? 'rgba(230,213,184,0.16)' : 'var(--bg-surface)',
+              color: typeOpen ? 'var(--accent-primary)' : 'var(--text-primary)',
+            }}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="2" y="4" width="20" height="16" rx="2" />
+              <path d="M6 8h.01M10 8h.01M14 8h.01M18 8h.01M8 12h.01M12 12h.01M16 12h.01M7 16h10" />
+            </svg>
+          </button>
+
+          {/* Captions (CC) */}
           <button
             type="button"
             aria-label="Toggle captions"
@@ -918,13 +1133,14 @@ export default function LiveTalkPage() {
               color: captionsOn ? 'var(--accent-primary)' : 'var(--text-primary)',
             }}
           >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
               <rect x="2" y="5" width="20" height="14" rx="2" />
               <path d="M10 10.5a2 2 0 1 0 0 3" />
               <path d="M17 10.5a2 2 0 1 0 0 3" />
             </svg>
           </button>
 
+          {/* End Call */}
           <button
             type="button"
             aria-label="End live call"
@@ -936,7 +1152,7 @@ export default function LiveTalkPage() {
               color: '#FFFFFF',
             }}
           >
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round">
               <line x1="18" y1="6" x2="6" y2="18" />
               <line x1="6" y1="6" x2="18" y2="18" />
             </svg>
