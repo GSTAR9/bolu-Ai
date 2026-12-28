@@ -293,7 +293,7 @@ const maleVoice =
     [language, scheduleAutoListen]
   );
 
-  const speakText = useCallback(
+     const speakText = useCallback(
     async (primaryText, fallbackText = '', allowAutoListen = true) => {
       clearTimers();
       stopRecognition();
@@ -309,7 +309,7 @@ const maleVoice =
       setStatusNote('Loading voice...');
 
       try {
-        let res = await fetch(`${workerBase}/api/tts`, {
+        const res = await fetch(`${workerBase}/api/tts`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: cleanText, voice: TTS_VOICE }),
@@ -318,6 +318,57 @@ const maleVoice =
         if (!res.ok) throw new Error(`TTS error (${res.status})`);
 
         const data = await res.json();
+        if (!data?.audioBase64) throw new Error('No audio data');
+
+        const blobUrl = base64ToBlobUrl(data.audioBase64, data.mimeType || 'audio/wav');
+        audioBlobUrlRef.current = blobUrl;
+
+        const audio = new Audio(blobUrl);
+        audio.volume = 1;
+        audio.preload = 'auto';
+        audioRef.current = audio;
+
+        audio.onplay = () => {
+          if (!isMountedRef.current) return;
+          setMood('speaking');
+          setStatusNote('Speaking...');
+        };
+        audio.onended = () => {
+          if (!isMountedRef.current) return;
+          stopAllAudio();
+          if (allowAutoListen) scheduleAutoListen();
+          else {
+            setMood('idle');
+            setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
+          }
+        };
+        audio.onerror = () => {
+          if (!isMountedRef.current) return;
+          stopAllAudio();
+          speakBrowserFallback(primaryText, fallbackText, allowAutoListen);
+        };
+
+        await audio.play();
+      } catch (err) {
+        if (!isMountedRef.current) return;
+        speakBrowserFallback(primaryText, fallbackText, allowAutoListen);
+      }
+    },
+    [workerBase, clearTimers, stopRecognition, stopAllAudio, speakBrowserFallback, scheduleAutoListen]
+  );
+
+  const sendToWorker = useCallback(
+    async (spokenText) => {
+      const cleaned = String(spokenText || '').trim();
+      if (!cleaned) {
+        setMood('idle');
+        setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
+        return;
+      }
+
+      clearTimers();
+      stopRecognition();
+      
         if (!data?.audioBase64) throw new Error('No audio data');
 
         const blobUrl = base64ToBlobUrl(data.audioBase64, data.mimeType || 'audio/wav');
