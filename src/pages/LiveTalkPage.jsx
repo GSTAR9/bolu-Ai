@@ -339,16 +339,15 @@ export default function LiveTalkPage() {
                 audio.onerror = () => {
           if (!isMountedRef.current) return;
           stopAllAudio();
-          setMood('idle');
-          setStatusNote('Voice busy — tap Replay');
+          speakBrowserFallback(primaryText, fallbackText, allowAutoListen);
         };
 
         await audio.play();
       } catch (err) {
         if (!isMountedRef.current) return;
         setMood('idle');
-        setStatusNote('Voice busy — tap Replay');
-      }
+speakBrowserFallback(primaryText, fallbackText, allowAutoListen);
+        
       
     },
     [workerBase, clearTimers, stopRecognition, stopAllAudio, speakBrowserFallback, scheduleAutoListen]
