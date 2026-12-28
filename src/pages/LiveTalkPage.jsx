@@ -20,6 +20,17 @@ function getLangLabel(lang) {
   return 'Sindhi';
 }
 
+function base64ToBlobUrl(base64, mimeType) {
+  const binary = atob(base64);
+  const len = binary.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  const blob = new Blob([bytes], { type: mimeType || 'audio/wav' });
+  return URL.createObjectURL(blob);
+}
+
 function pickFallbackVoice(voices, langCode) {
   if (!Array.isArray(voices) || voices.length === 0) return null;
 
@@ -87,7 +98,7 @@ export default function LiveTalkPage() {
 
   const initial = getInitialGreeting(language, sceneTitle);
 
-  const [mood, setMood] = useState('idle'); // idle | listening | thinking | speaking
+  const [mood, setMood] = useState('idle');
   const [caption, setCaption] = useState(initial.reply);
   const [subCaption, setSubCaption] = useState(initial.romanHelp);
   const [whiteboard, setWhiteboard] = useState(initial.whiteboard);
@@ -111,6 +122,7 @@ export default function LiveTalkPage() {
   const finalBufRef = useRef('');
   const sentRef = useRef(false);
   const audioRef = useRef(null);
+  const audioBlobUrlRef = useRef(null);
   const startedAtRef = useRef(Date.now());
   const isMountedRef = useRef(true);
   const voicesRef = useRef([]);
@@ -157,6 +169,14 @@ export default function LiveTalkPage() {
       }
       audioRef.current = null;
     }
+    if (audioBlobUrlRef.current) {
+      try {
+        URL.revokeObjectURL(audioBlobUrlRef.current);
+      } catch {
+        // Ignore revoke errors
+      }
+      audioBlobUrlRef.current = null;
+    }
     if (typeof window !== 'undefined' && window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
@@ -175,7 +195,7 @@ export default function LiveTalkPage() {
       if (isMountedRef.current && !isMutedRef.current) {
         startListeningRef.current();
       }
-    }, 450);
+    }, 550);
   }, []);
 
   useEffect(() => {
@@ -237,6 +257,7 @@ export default function LiveTalkPage() {
         if (chosen) utter.voice = chosen;
         utter.pitch = 1.0;
         utter.rate = 0.98;
+        utter.volume = 1;
 
         utter.onstart = () => {
           if (!isMountedRef.current) return;
@@ -268,13 +289,18 @@ export default function LiveTalkPage() {
 
   const speakText = useCallback(
     async (primaryText, fallbackText = '', allowAutoListen = true) => {
+      clearTimers();
+      stopRecognition();
       stopAllAudio();
+
       const cleanText = String(primaryText || '').replace(/[*_#`~]+/g, '').trim();
       if (!cleanText) {
         setMood('idle');
         setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
         return;
       }
+
+      setStatusNote('Loading voice...');
 
       try {
         let res = await fetch(`${workerBase}/api/tts`, {
@@ -296,8 +322,12 @@ export default function LiveTalkPage() {
         const data = await res.json();
         if (!data?.audioBase64) throw new Error('No audio data');
 
-        const mime = data.mimeType || 'audio/wav';
-        const audio = new Audio(`data:${mime};base64,${data.audioBase64}`);
+        const blobUrl = base64ToBlobUrl(data.audioBase64, data.mimeType || 'audio/wav');
+        audioBlobUrlRef.current = blobUrl;
+
+        const audio = new Audio(blobUrl);
+        audio.volume = 1;
+        audio.preload = 'auto';
         audioRef.current = audio;
 
         audio.onplay = () => {
@@ -307,7 +337,7 @@ export default function LiveTalkPage() {
         };
         audio.onended = () => {
           if (!isMountedRef.current) return;
-          audioRef.current = null;
+          stopAllAudio();
           if (allowAutoListen) scheduleAutoListen();
           else {
             setMood('idle');
@@ -316,17 +346,18 @@ export default function LiveTalkPage() {
         };
         audio.onerror = () => {
           if (!isMountedRef.current) return;
-          audioRef.current = null;
+          stopAllAudio();
           speakBrowserFallback(primaryText, fallbackText, allowAutoListen);
         };
 
         await audio.play();
-      } catch {
+      } catch (err) {
         if (!isMountedRef.current) return;
+        setErrorMsg(err?.message ? `Voice notice: ${err.message}` : '');
         speakBrowserFallback(primaryText, fallbackText, allowAutoListen);
       }
     },
-    [workerBase, stopAllAudio, speakBrowserFallback, scheduleAutoListen]
+    [workerBase, clearTimers, stopRecognition, stopAllAudio, speakBrowserFallback, scheduleAutoListen]
   );
 
   const sendToWorker = useCallback(
@@ -396,7 +427,6 @@ export default function LiveTalkPage() {
         if (wb) setWhiteboard(wb);
         setCorrection(fix);
         setTurnCount((c) => Math.min(MAX_TURNS, c + 1));
-        setStatusNote('Loading voice...');
         speakText(replyText, helpText, true);
       } catch (err) {
         if (!isMountedRef.current) return;
@@ -560,6 +590,11 @@ export default function LiveTalkPage() {
     } else if (mood === 'idle') {
       setStatusNote('Tap mic to speak');
     }
+  }
+
+  function handleReplayClick() {
+    setErrorMsg('');
+    speakText(caption, subCaption, false);
   }
 
   function handleSendTyped(e) {
@@ -875,25 +910,14 @@ export default function LiveTalkPage() {
           </svg>
         </div>
 
-        {/* Live caption — tap to replay voice */}
+        {/* Live caption + dedicated Replay button */}
         <div
-          role="button"
-          tabIndex={0}
-          aria-label="Tap to replay Bolu voice"
-          onClick={() => speakText(caption, subCaption, false)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault();
-              speakText(caption, subCaption, false);
-            }
-          }}
           style={{
             minHeight: '78px',
             width: '100%',
             maxWidth: '370px',
             textAlign: 'center',
             padding: '0 8px',
-            cursor: 'pointer',
             opacity: captionsOn ? 1 : 0,
             transition: 'opacity 200ms ease-out',
           }}
@@ -915,9 +939,23 @@ export default function LiveTalkPage() {
               {subCaption}
             </p>
           )}
-          <span style={{ display: 'inline-block', marginTop: '4px', fontSize: '10.5px', color: 'var(--accent-bronze)' }}>
-            Tap reply to replay
-          </span>
+          <button
+            type="button"
+            onClick={handleReplayClick}
+            style={{
+              marginTop: '10px',
+              backgroundColor: 'var(--bg-surface)',
+              color: 'var(--accent-primary)',
+              border: '1px solid var(--border-luxury)',
+              borderRadius: '999px',
+              padding: '6px 14px',
+              fontSize: '12px',
+              fontWeight: 500,
+              cursor: 'pointer',
+            }}
+          >
+            Replay voice
+          </button>
         </div>
 
         {errorMsg && (
@@ -1043,7 +1081,6 @@ export default function LiveTalkPage() {
 
       <footer>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '12px' }}>
-          {/* Mute / Unmute */}
           <button
             type="button"
             aria-label={isMuted ? 'Unmute microphone' : 'Mute microphone'}
@@ -1073,7 +1110,6 @@ export default function LiveTalkPage() {
             )}
           </button>
 
-          {/* Live Mic (Primary) */}
           <button
             type="button"
             aria-label="Speak or send"
@@ -1103,7 +1139,6 @@ export default function LiveTalkPage() {
             </svg>
           </button>
 
-          {/* Type Box Toggle */}
           <button
             type="button"
             aria-label="Toggle typing input"
@@ -1121,7 +1156,6 @@ export default function LiveTalkPage() {
             </svg>
           </button>
 
-          {/* Captions (CC) */}
           <button
             type="button"
             aria-label="Toggle captions"
@@ -1140,7 +1174,6 @@ export default function LiveTalkPage() {
             </svg>
           </button>
 
-          {/* End Call */}
           <button
             type="button"
             aria-label="End live call"
