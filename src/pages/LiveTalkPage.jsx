@@ -6,6 +6,7 @@ import { supabase } from '../lib/supabase.js';
 const DEFAULT_WORKER_URL = 'https://bolu-ai-worker.tera-personal11.workers.dev';
 const MAX_TURNS = 15;
 const TTS_VOICE = 'Puck';
+const SILENCE_SEND_MS = 1800;
 
 function getSpeechLang(lang) {
   if (lang === 'urdu') return 'ur-PK';
@@ -101,12 +102,23 @@ export default function LiveTalkPage() {
 
   const historyRef = useRef([]);
   const recognitionRef = useRef(null);
+  const silenceTimerRef = useRef(null);
+  const transcriptBufRef = useRef('');
+  const finalBufRef = useRef('');
+  const sentRef = useRef(false);
   const audioRef = useRef(null);
   const startedAtRef = useRef(Date.now());
   const isMountedRef = useRef(true);
   const voicesRef = useRef([]);
 
   const workerBase = (import.meta.env.VITE_WORKER_URL || DEFAULT_WORKER_URL).replace(/\/+$/, '');
+
+  const clearSilenceTimer = useCallback(() => {
+    if (silenceTimerRef.current) {
+      clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+  }, []);
 
   const stopAllAudio = useCallback(() => {
     if (audioRef.current) {
@@ -139,6 +151,7 @@ export default function LiveTalkPage() {
 
     return () => {
       isMountedRef.current = false;
+      clearSilenceTimer();
       try {
         recognitionRef.current?.stop();
       } catch {
@@ -149,7 +162,7 @@ export default function LiveTalkPage() {
         window.speechSynthesis.onvoiceschanged = null;
       }
     };
-  }, [stopAllAudio]);
+  }, [stopAllAudio, clearSilenceTimer]);
 
   const speakBrowserFallback = useCallback(
     (primaryText, fallbackText = '') => {
@@ -351,21 +364,34 @@ export default function LiveTalkPage() {
     [workerBase, language, helpLanguage, mode, sceneTitle, tutorTone, ageGroup, profile, speakText]
   );
 
+  const finalizeListening = useCallback(() => {
+    clearSilenceTimer();
+    if (sentRef.current) return;
+    const text = transcriptBufRef.current.trim();
+    sentRef.current = true;
+    try {
+      recognitionRef.current?.stop();
+    } catch {
+      // Ignore stop errors
+    }
+    if (text) {
+      sendToWorker(text);
+    } else if (isMountedRef.current) {
+      setMood('idle');
+      setStatusNote('Tap mic to speak');
+    }
+  }, [clearSilenceTimer, sendToWorker]);
+
   function handleMicTap() {
     if (typeof window === 'undefined') return;
 
     if (mood === 'listening') {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // Ignore stop errors
-      }
-      setMood('idle');
-      setStatusNote('Tap mic to speak');
+      finalizeListening();
       return;
     }
 
     stopAllAudio();
+    clearSilenceTimer();
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
@@ -374,24 +400,49 @@ export default function LiveTalkPage() {
     }
 
     setErrorMsg('');
+    transcriptBufRef.current = '';
+    finalBufRef.current = '';
+    sentRef.current = false;
+
     const recognition = new SpeechRecognition();
     recognition.lang = getSpeechLang(language);
-    recognition.interimResults = false;
+    recognition.continuous = true;
+    recognition.interimResults = true;
     recognition.maxAlternatives = 1;
     recognitionRef.current = recognition;
-
-    let gotResult = false;
 
     recognition.onstart = () => {
       if (!isMountedRef.current) return;
       setMood('listening');
-      setStatusNote('Listening...');
+      setStatusNote('Listening... (tap again to send)');
     };
 
     recognition.onresult = (event) => {
-      gotResult = true;
-      const transcript = event.results?.[0]?.[0]?.transcript || '';
-      sendToWorker(transcript);
+      if (!isMountedRef.current || sentRef.current) return;
+
+      let interim = '';
+      let finalChunk = finalBufRef.current;
+
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const piece = event.results[i][0]?.transcript || '';
+        if (event.results[i].isFinal) {
+          finalChunk += piece + ' ';
+        } else {
+          interim += piece;
+        }
+      }
+
+      finalBufRef.current = finalChunk;
+      const fullText = (finalChunk + interim).trim();
+      transcriptBufRef.current = fullText;
+
+      if (fullText) {
+        setSubCaption(`You: "${fullText}"`);
+        clearSilenceTimer();
+        silenceTimerRef.current = setTimeout(() => {
+          finalizeListening();
+        }, SILENCE_SEND_MS);
+      }
     };
 
     recognition.onerror = (event) => {
@@ -399,14 +450,24 @@ export default function LiveTalkPage() {
       if (event.error !== 'no-speech' && event.error !== 'aborted') {
         setErrorMsg(`Mic error: ${event.error}`);
       }
-      setMood('idle');
-      setStatusNote('Tap mic to speak');
+      if (!sentRef.current && transcriptBufRef.current.trim()) {
+        finalizeListening();
+      } else {
+        clearSilenceTimer();
+        setMood('idle');
+        setStatusNote('Tap mic to speak');
+      }
     };
 
     recognition.onend = () => {
-      if (!isMountedRef.current || gotResult) return;
-      setMood('idle');
-      setStatusNote('Tap mic to speak');
+      if (!isMountedRef.current || sentRef.current) return;
+      if (transcriptBufRef.current.trim()) {
+        finalizeListening();
+      } else {
+        clearSilenceTimer();
+        setMood('idle');
+        setStatusNote('Tap mic to speak');
+      }
     };
 
     try {
@@ -443,6 +504,7 @@ export default function LiveTalkPage() {
   }
 
   async function handleEndCall() {
+    clearSilenceTimer();
     try {
       recognitionRef.current?.stop();
     } catch {
