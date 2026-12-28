@@ -337,12 +337,12 @@ const maleVoice =
           if (!isMountedRef.current) return;
           stopAllAudio();
           if (allowAutoListen) scheduleAutoListen();
-          else {
+                    else {
             setMood('idle');
             setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
           }
         };
-                audio.onerror = () => {
+        audio.onerror = () => {
           if (!isMountedRef.current) return;
           stopAllAudio();
           speakBrowserFallback(primaryText, fallbackText, allowAutoListen);
@@ -351,22 +351,10 @@ const maleVoice =
         await audio.play();
       } catch (err) {
         if (!isMountedRef.current) return;
-        setMood('idle');
-speakBrowserFallback(primaryText, fallbackText, allowAutoListen);
-        
-      
-    },
-    [workerBase, clearTimers, stopRecognition, stopAllAudio, speakBrowserFallback, scheduleAutoListen]
-  );
-
-  const sendToWorker = useCallback(
-    async (spokenText) => {
-      const cleaned = String(spokenText || '').trim();
-      if (!cleaned) {
-        setMood('idle');
-        setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
-        return;
+        speakBrowserFallback(primaryText, fallbackText, allowAutoListen);
       }
+    },
+    
 
       clearTimers();
       stopRecognition();
