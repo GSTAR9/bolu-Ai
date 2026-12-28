@@ -5,7 +5,7 @@ import { supabase } from '../lib/supabase.js';
 
 const DEFAULT_WORKER_URL = 'https://bolu-ai-worker.tera-personal11.workers.dev';
 const MAX_TURNS = 15;
-const TTS_VOICE = 'Puck'; // Upbeat, playful young-boy voice
+const TTS_VOICE = 'Puck';
 
 function getSpeechLang(lang) {
   if (lang === 'urdu') return 'ur-PK';
@@ -24,7 +24,7 @@ function pickFallbackVoice(voices, langCode) {
 
   const baseLang = langCode.split('-')[0].toLowerCase();
   const maleHints = [
-    'male', 'boy', 'kid', 'child', 'man', 'david', 'mark', 'daniel', 'alex',
+    'male', 'boy', 'man', 'david', 'mark', 'daniel', 'alex',
     'google uk english male', 'google us english', 'microsoft rishi', 'salman',
     'asad', 'madhur', 'hemant', 'prabhat', 'ravi', 'guy', 'christopher', 'andrew',
   ];
@@ -86,7 +86,7 @@ export default function LiveTalkPage() {
 
   const initial = getInitialGreeting(language, sceneTitle);
 
-  const [mood, setMood] = useState('idle'); // idle | listening | thinking | speaking
+  const [mood, setMood] = useState('idle');
   const [caption, setCaption] = useState(initial.reply);
   const [subCaption, setSubCaption] = useState(initial.romanHelp);
   const [whiteboard, setWhiteboard] = useState(initial.whiteboard);
@@ -180,8 +180,8 @@ export default function LiveTalkPage() {
         const chosen = pickFallbackVoice(voices, !hasLocalVoice && cleanFallback ? 'en-US' : targetLang);
         utter.lang = chosen?.lang || targetLang;
         if (chosen) utter.voice = chosen;
-        utter.pitch = 1.32;
-        utter.rate = 1.02;
+        utter.pitch = 1.0;
+        utter.rate = 0.98;
 
         utter.onstart = () => {
           if (!isMountedRef.current) return;
@@ -219,11 +219,19 @@ export default function LiveTalkPage() {
       }
 
       try {
-        const res = await fetch(`${workerBase}/api/tts`, {
+        let res = await fetch(`${workerBase}/api/tts`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: cleanText, voice: TTS_VOICE }),
         });
+
+        if (!res.ok) {
+          res = await fetch(`${workerBase}/api/tts`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ text: cleanText, voice: TTS_VOICE }),
+          });
+        }
 
         if (!res.ok) {
           throw new Error(`TTS error (${res.status})`);
@@ -554,7 +562,6 @@ export default function LiveTalkPage() {
         }
       `}</style>
 
-      {/* Top minimal bar */}
       <header style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px' }}>
         <span style={{ fontFamily: "'Instrument Serif', 'Lora', serif", fontSize: '26px', color: 'var(--text-primary)' }}>
           Bolu
@@ -597,7 +604,6 @@ export default function LiveTalkPage() {
         </div>
       </header>
 
-      {/* Center expressive animated Bolu character + subtitle */}
       <section
         style={{
           flex: 1,
@@ -694,7 +700,6 @@ export default function LiveTalkPage() {
           </svg>
         </div>
 
-        {/* Live caption */}
         <div
           style={{
             minHeight: '78px',
@@ -743,7 +748,6 @@ export default function LiveTalkPage() {
         )}
       </section>
 
-      {/* Pop-up Whiteboard (only when toggled open) */}
       {wbOpen && whiteboard && (
         <section
           style={{
@@ -802,10 +806,8 @@ export default function LiveTalkPage() {
         </section>
       )}
 
-      {/* Minimal 4-button Tenmin / Gemini Live Call Bar */}
       <footer>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '16px' }}>
-          {/* Whiteboard */}
           <button
             type="button"
             aria-label="Toggle whiteboard"
@@ -824,7 +826,6 @@ export default function LiveTalkPage() {
             </svg>
           </button>
 
-          {/* Live Mic */}
           <button
             type="button"
             aria-label="Speak or stop listening"
@@ -844,7 +845,6 @@ export default function LiveTalkPage() {
             </svg>
           </button>
 
-          {/* Captions (CC) */}
           <button
             type="button"
             aria-label="Toggle captions"
@@ -863,7 +863,6 @@ export default function LiveTalkPage() {
             </svg>
           </button>
 
-          {/* End Call */}
           <button
             type="button"
             aria-label="End live call"
