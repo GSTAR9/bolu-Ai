@@ -604,7 +604,8 @@ export default function LiveTalkPage() {
 
   function handleReplayClick() {
     setErrorMsg('');
-    speakText(caption, subCaption, false);
+        speakBrowserFallback(caption, subCaption, false);
+        
   }
 
   function handleSendTyped(e) {
