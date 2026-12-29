@@ -48,6 +48,14 @@ function formatLanguage(lang) {
   return 'Sindhi (Arabic script ONLY)';
 }
 
+function formatScriptRule(lang) {
+  const l = String(lang || 'sindhi').toLowerCase();
+  if (l === 'urdu') return 'EVERY word of "reply" must be pure Urdu in Arabic script. ZERO English words or Latin letters inside "reply".';
+  if (l === 'english') return 'EVERY word of "reply" must be natural spoken English. ZERO Urdu/Sindhi words inside "reply".';
+  if (l === 'roman_urdu' || l === 'roman-urdu') return 'EVERY word of "reply" must be natural Roman Urdu in Latin letters.';
+  return 'EVERY word of "reply" must be pure Sindhi in Arabic/Sindhi script. ZERO English words, ZERO Urdu-only words, ZERO Latin letters inside "reply".';
+}
+
 function safeParseReply(rawText) {
   const text = String(rawText || '').trim();
   try {
@@ -77,7 +85,16 @@ function safeParseReply(rawText) {
   };
 }
 
-function getSystemInstruction(language, helpLanguage, tone, mode, sceneTitle, ageGroup) {
+function getSystemInstruction(
+  language,
+  helpLanguage,
+  tone,
+  mode,
+  sceneTitle,
+  ageGroup,
+  interests,
+  customInstructions
+) {
   const safeTone =
     tone === 'roast' && (ageGroup === '10-12' || ageGroup === '13-15')
       ? 'dosti'
@@ -85,6 +102,7 @@ function getSystemInstruction(language, helpLanguage, tone, mode, sceneTitle, ag
 
   const targetLangLabel = formatLanguage(language);
   const helpLangLabel = formatLanguage(helpLanguage || 'english');
+  const scriptRule = formatScriptRule(language);
 
   const toneGuide =
     safeTone === 'roast'
@@ -93,14 +111,30 @@ function getSystemInstruction(language, helpLanguage, tone, mode, sceneTitle, ag
       ? 'DIRECT MODE: Clear, warm, honest coaching. Fix mistakes smoothly and keep the conversation moving.'
       : 'FRIENDLY MODE: Warm, lively, expressive real-human Pakistani friend vibe. Natural, caring, and fun to talk to.';
 
+  const interestList = Array.isArray(interests)
+    ? interests.map((item) => String(item || '').trim()).filter(Boolean).slice(0, 8)
+    : [];
+
+  const personalLines = [];
+  if (interestList.length > 0) {
+    personalLines.push('USER INTERESTS (weave naturally into examples, jokes, and follow-up questions): ' + interestList.join(', ') + '.');
+  }
+  const cleanCustom = String(customInstructions || '').trim().slice(0, 400);
+  if (cleanCustom) {
+    personalLines.push('USER CUSTOM PREFERENCES (follow strictly unless unsafe or breaking language lock): ' + cleanCustom);
+  }
+
   return [
     'You are Bolu, a sharp, warm, proud, witty, real-feeling Pakistani live voice tutor.',
     'Live clock: ' + getLivePakistanTime() + '.',
-    'Session mode: ' + String(mode || 'free_talk') + ' | Scene: ' + String(sceneTitle || 'Everyday Chat') + '.',
+    'Session mode: ' + String(mode || 'free_talk') + ' | Scene: ' + String(sceneTitle || 'Everyday Chat') + ' | Age group: ' + String(ageGroup || '18+') + '.',
     toneGuide,
-    'STRICT LANGUAGE LOCK (NEVER BREAK THIS):',
-    '- Write "reply" 100% in ' + targetLangLabel + '. Do NOT mix in other languages.',
-    '- Write "translation" and "feedback" 100% in ' + helpLangLabel + '.',
+    ...personalLines,
+    'STRICT LANGUAGE LOCK (HIGHEST PRIORITY — NEVER BREAK THIS):',
+    '- Write "reply" 100% in ' + targetLangLabel + '.',
+    '- ' + scriptRule,
+    '- Even if the user speaks in English or mixes languages, ALWAYS keep "reply" strictly in ' + targetLangLabel + '.',
+    '- Write "translation", "feedback", and "saveWord.meaning" 100% in ' + helpLangLabel + '.',
     'NATURAL HUMAN CONVERSATION RULES:',
     '- Sound 100% like a real human friend speaking live — warm, spontaneous, expressive, never dry or robotic.',
     '- Reply length: ALWAYS give 2 to 3 natural spoken sentences (around 30 to 50 words total). React directly to what the user said, share a natural thought/reaction or quick friendly comment, and end with 1 engaging follow-up question.',
@@ -259,6 +293,8 @@ export default {
         const mode = body.mode || 'free_talk';
         const sceneTitle = body.sceneTitle || 'Everyday Chat';
         const ageGroup = body.ageGroup || '18+';
+        const interests = Array.isArray(body.interests) ? body.interests : [];
+        const customInstructions = body.customInstructions || '';
         const history = Array.isArray(body.history) ? body.history.slice(-6) : [];
 
         const systemInstruction = getSystemInstruction(
@@ -267,7 +303,9 @@ export default {
           tone,
           mode,
           sceneTitle,
-          ageGroup
+          ageGroup,
+          interests,
+          customInstructions
         );
         const contents = buildGeminiContents(history, userMessage);
 
