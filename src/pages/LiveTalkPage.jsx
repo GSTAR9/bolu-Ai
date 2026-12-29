@@ -284,6 +284,8 @@ const maleVoice =
           setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
         };
 
+        window.speechSynthesis.cancel();
+        window.speechSynthesis.resume();
         window.speechSynthesis.speak(utter);
       } catch {
         setMood('idle');
@@ -309,12 +311,16 @@ const maleVoice =
       setStatusNote('Loading voice...');
 
       try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3500);
         const res = await fetch(`${workerBase}/api/tts`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ text: cleanText, voice: TTS_VOICE }),
+          signal: controller.signal,
         });
-
+        clearTimeout(timer);
+        
         if (!res.ok) throw new Error(`TTS error (${res.status})`);
 
         const data = await res.json();
