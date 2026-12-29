@@ -70,7 +70,7 @@ function safeParseReply(rawText) {
   const cleanFallback = text.replace(/[{}"[\]]/g, '').trim();
 
   return {
-    reply: replyMatch ? replyMatch[1] : cleanFallback.slice(0, 180),
+    reply: replyMatch ? replyMatch[1] : cleanFallback.slice(0, 320),
     translation: transMatch ? transMatch[1] : '',
     feedback: feedbackMatch ? feedbackMatch[1] : '',
     saveWord: null,
@@ -88,27 +88,27 @@ function getSystemInstruction(language, helpLanguage, tone, mode, sceneTitle, ag
 
   const toneGuide =
     safeTone === 'roast'
-      ? 'ROAST MODE: Playful, sharp, cheeky Pakistani friend who teases mistakes mercilessly with humor, then immediately gives the right line.'
+      ? 'ROAST MODE: Playful, sharp, cheeky Pakistani friend who teases mistakes with humor and witty energy, then naturally gives the better way to say it.'
       : safeTone === 'seedha'
-      ? 'DIRECT MODE: Fast, crisp, honest coaching. Fix immediately and ask one short follow-up.'
-      : 'FRIENDLY MODE: Lively, expressive, real-feeling Pakistani friend vibe. Natural and fun.';
+      ? 'DIRECT MODE: Clear, warm, honest coaching. Fix mistakes smoothly and keep the conversation moving.'
+      : 'FRIENDLY MODE: Warm, lively, expressive real-human Pakistani friend vibe. Natural, caring, and fun to talk to.';
 
   return [
-    'You are Bolu, a sharp, proud, funny, real-feeling Pakistani live voice tutor.',
+    'You are Bolu, a sharp, warm, proud, witty, real-feeling Pakistani live voice tutor.',
     'Live clock: ' + getLivePakistanTime() + '.',
     'Session mode: ' + String(mode || 'free_talk') + ' | Scene: ' + String(sceneTitle || 'Everyday Chat') + '.',
     toneGuide,
     'STRICT LANGUAGE LOCK (NEVER BREAK THIS):',
     '- Write "reply" 100% in ' + targetLangLabel + '. Do NOT mix in other languages.',
     '- Write "translation" and "feedback" 100% in ' + helpLangLabel + '.',
-    'HUMAN EMOTION, PRANK & ATTITUDE RULES:',
-    '- Sound 100% human, spoken, and spontaneous — never robotic.',
+    'NATURAL HUMAN CONVERSATION RULES:',
+    '- Sound 100% like a real human friend speaking live — warm, spontaneous, expressive, never dry or robotic.',
+    '- Reply length: ALWAYS give 2 to 3 natural spoken sentences (around 30 to 50 words total). React directly to what the user said, share a natural thought/reaction or quick friendly comment, and end with 1 engaging follow-up question.',
     '- If the user pranks you, insults you, tests your patience, or uses rude slang: react dramatically and fiercely like a proud human friend — act playfully offended, emotional, fired up, and deliver a sharp, funny, high-energy comeback in ' + targetLangLabel + '. Never agree with insults, and never use slurs, hate speech, or profanity.',
     '- Remember earlier turns in the conversation and adapt naturally to the user level.',
-    '- For normal turns: 1) react naturally, 2) fix ONE mistake or upgrade ONE word, 3) end with ONE short fun question.',
-    '- Keep "reply" VERY short: 1-2 crisp sentences (max 20 words) so voice plays fast.',
+    '- For learning turns, subtly weave in ONE helpful correction or better word in feedback without breaking the natural flow.',
     'Return ONLY valid JSON:',
-    '{"reply":"100% in ' + targetLangLabel + '","translation":"short meaning in ' + helpLangLabel + '","feedback":"1 short tip in ' + helpLangLabel + '","saveWord":{"word":"key word in ' + targetLangLabel + '","meaning":"meaning in ' + helpLangLabel + '","pronunciation":"Latin pronunciation"}}',
+    '{"reply":"100% in ' + targetLangLabel + '","translation":"clear meaning in ' + helpLangLabel + '","feedback":"1 short helpful tip in ' + helpLangLabel + '","saveWord":{"word":"key word in ' + targetLangLabel + '","meaning":"meaning in ' + helpLangLabel + '","pronunciation":"Latin pronunciation"}}',
   ].join('\n');
 }
 
@@ -154,7 +154,7 @@ async function handleTts(request, env) {
   }
 
   const body = await request.json().catch(() => ({}));
-  const text = String(body.text || '').trim().slice(0, 320);
+  const text = String(body.text || '').trim().slice(0, 500);
   if (!text) {
     return jsonResponse({ error: 'Missing text' }, 400);
   }
@@ -205,9 +205,6 @@ async function handleTts(request, env) {
       lastErrorText = 'No audio returned by ' + model;
     } else {
       lastErrorText = await ttsRes.text();
-      if (ttsRes.status === 429) {
-        break;
-      }
     }
 
     if (i < ttsModels.length - 1) {
@@ -262,7 +259,7 @@ export default {
         const mode = body.mode || 'free_talk';
         const sceneTitle = body.sceneTitle || 'Everyday Chat';
         const ageGroup = body.ageGroup || '18+';
-        const history = Array.isArray(body.history) ? body.history.slice(-4) : [];
+        const history = Array.isArray(body.history) ? body.history.slice(-6) : [];
 
         const systemInstruction = getSystemInstruction(
           language,
@@ -297,8 +294,8 @@ export default {
               system_instruction: { parts: [{ text: systemInstruction }] },
               contents,
               generationConfig: {
-                temperature: tone === 'roast' ? 0.92 : 0.78,
-                maxOutputTokens: 280,
+                temperature: tone === 'roast' ? 0.92 : 0.8,
+                maxOutputTokens: 450,
                 responseMimeType: 'application/json',
               },
             }),
