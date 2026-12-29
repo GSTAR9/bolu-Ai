@@ -250,7 +250,49 @@ export default function LiveTalkPage() {
         const hasLocalVoice =
           targetLang === 'en-US' ||
           voices.some((v) => v.lang && (v.lang.toLowerCase().startsWith('ur') || v.lang.toLowerCase().startsWith('hi')));
+        const maleVoice =
+          voices.find((v) => /asad|salman|madhur|rishi|prabhat|neeraj|hemant|daniel|alex|david|mark|google uk english male/i.test(v.name || '')) ||
+          voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('ur') && !/uzma|gul|female|woman/i.test(v.name || '')) ||
+          voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('hi') && !/swara|neerja|heera|kalpana|female|woman/i.test(v.name || '')) ||
+          voices.find((v) => v.lang && v.lang.toLowerCase().startsWith('en') && !/zira|samantha|hazel|susan|aria|jenny|female|woman/i.test(v.name || ''));
+        const chosen = maleVoice || null;
+        const chosenIsEnglish = chosen?.lang ? chosen.lang.toLowerCase().startsWith('en') : targetLang === 'en-US';
+        const finalSpeechText = chosenIsEnglish && cleanFallback ? cleanFallback : (!hasLocalVoice && cleanFallback ? cleanFallback : textToRead);
 
+        const utter = new SpeechSynthesisUtterance(finalSpeechText);
+        utter.lang = chosen?.lang || targetLang;
+        if (chosen) utter.voice = chosen;
+        utter.pitch = 1.0;
+        utter.rate = 0.98;
+        utter.volume = 1;
+
+        utter.onstart = () => {
+          if (!isMountedRef.current) return;
+          setMood('speaking');
+          setStatusNote('Speaking...');
+        };
+        utter.onend = () => {
+          if (!isMountedRef.current) return;
+          if (allowAutoListen) scheduleAutoListen();
+          else {
+            setMood('idle');
+            setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
+          }
+        };
+        utter.onerror = () => {
+          if (!isMountedRef.current) return;
+          setMood('idle');
+          setStatusNote(isMutedRef.current ? 'Mic muted' : 'Tap mic to speak');
+        };
+
+        if (window.speechSynthesis.speaking) {
+          window.speechSynthesis.cancel();
+        }
+        window.speechSynthesis.resume();
+        setTimeout(() => {
+          window.speechSynthesis.speak(utter);
+        }, 120);
+        
       
       } catch {
         setMood('idle');
