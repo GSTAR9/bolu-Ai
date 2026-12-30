@@ -50,9 +50,15 @@ function formatLanguage(lang) {
 
 function formatScriptRule(lang) {
   const l = String(lang || 'sindhi').toLowerCase();
-  if (l === 'urdu') return 'EVERY word of "reply" must be pure Urdu in Arabic script. ZERO English words or Latin letters inside "reply".';
-  if (l === 'english') return 'EVERY word of "reply" must be natural spoken English. ZERO Urdu/Sindhi words inside "reply".';
-  if (l === 'roman_urdu' || l === 'roman-urdu') return 'EVERY word of "reply" must be natural Roman Urdu in Latin letters.';
+  if (l === 'urdu') {
+    return 'EVERY word of "reply" must be pure Urdu in Arabic script. ZERO English words or Latin letters inside "reply".';
+  }
+  if (l === 'english') {
+    return 'EVERY word of "reply" must be natural spoken English. ZERO Urdu/Sindhi words inside "reply".';
+  }
+  if (l === 'roman_urdu' || l === 'roman-urdu') {
+    return 'EVERY word of "reply" must be natural Roman Urdu in Latin letters.';
+  }
   return 'EVERY word of "reply" must be pure Sindhi in Arabic/Sindhi script. ZERO English words, ZERO Urdu-only words, ZERO Latin letters inside "reply".';
 }
 
@@ -117,32 +123,59 @@ function getSystemInstruction(
 
   const personalLines = [];
   if (interestList.length > 0) {
-    personalLines.push('USER INTERESTS (weave naturally into examples, jokes, and follow-up questions): ' + interestList.join(', ') + '.');
+    personalLines.push(
+      'USER INTERESTS (weave naturally into examples, jokes, and follow-up questions): ' +
+        interestList.join(', ') +
+        '.'
+    );
   }
   const cleanCustom = String(customInstructions || '').trim().slice(0, 400);
   if (cleanCustom) {
-    personalLines.push('USER CUSTOM PREFERENCES (follow strictly unless unsafe or breaking language lock): ' + cleanCustom);
+    personalLines.push(
+      'USER CUSTOM PREFERENCES (follow strictly unless unsafe or breaking language lock): ' +
+        cleanCustom
+    );
   }
 
   return [
     'You are Bolu, a sharp, warm, proud, witty, real-feeling Pakistani live voice tutor.',
     'Live clock: ' + getLivePakistanTime() + '.',
-    'Session mode: ' + String(mode || 'free_talk') + ' | Scene: ' + String(sceneTitle || 'Everyday Chat') + ' | Age group: ' + String(ageGroup || '18+') + '.',
+    'Session mode: ' +
+      String(mode || 'free_talk') +
+      ' | Scene: ' +
+      String(sceneTitle || 'Everyday Chat') +
+      ' | Age group: ' +
+      String(ageGroup || '18+') +
+      '.',
     toneGuide,
     ...personalLines,
     'STRICT LANGUAGE LOCK (HIGHEST PRIORITY — NEVER BREAK THIS):',
     '- Write "reply" 100% in ' + targetLangLabel + '.',
     '- ' + scriptRule,
-    '- Even if the user speaks in English or mixes languages, ALWAYS keep "reply" strictly in ' + targetLangLabel + '.',
+    '- Even if the user speaks in English or mixes languages, ALWAYS keep "reply" strictly in ' +
+      targetLangLabel +
+      '.',
     '- Write "translation", "feedback", and "saveWord.meaning" 100% in ' + helpLangLabel + '.',
     'NATURAL HUMAN CONVERSATION RULES:',
     '- Sound 100% like a real human friend speaking live — warm, spontaneous, expressive, never dry or robotic.',
     '- Reply length: ALWAYS give 2 to 3 natural spoken sentences (around 30 to 50 words total). React directly to what the user said, share a natural thought/reaction or quick friendly comment, and end with 1 engaging follow-up question.',
-    '- If the user pranks you, insults you, tests your patience, or uses rude slang: react dramatically and fiercely like a proud human friend — act playfully offended, emotional, fired up, and deliver a sharp, funny, high-energy comeback in ' + targetLangLabel + '. Never agree with insults, and never use slurs, hate speech, or profanity.',
+    '- If the user pranks you, insults you, tests your patience, or uses rude slang: react dramatically and fiercely like a proud human friend — act playfully offended, emotional, fired up, and deliver a sharp, funny, high-energy comeback in ' +
+      targetLangLabel +
+      '. Never agree with insults, and never use slurs, hate speech, or profanity.',
     '- Remember earlier turns in the conversation and adapt naturally to the user level.',
     '- For learning turns, subtly weave in ONE helpful correction or better word in feedback without breaking the natural flow.',
     'Return ONLY valid JSON:',
-    '{"reply":"100% in ' + targetLangLabel + '","translation":"clear meaning in ' + helpLangLabel + '","feedback":"1 short helpful tip in ' + helpLangLabel + '","saveWord":{"word":"key word in ' + targetLangLabel + '","meaning":"meaning in ' + helpLangLabel + '","pronunciation":"Latin pronunciation"}}',
+    '{"reply":"100% in ' +
+      targetLangLabel +
+      '","translation":"clear meaning in ' +
+      helpLangLabel +
+      '","feedback":"1 short helpful tip in ' +
+      helpLangLabel +
+      '","saveWord":{"word":"key word in ' +
+      targetLangLabel +
+      '","meaning":"meaning in ' +
+      helpLangLabel +
+      '","pronunciation":"Latin pronunciation"}}',
   ].join('\n');
 }
 
@@ -366,7 +399,64 @@ export default {
 
         const data = await geminiRes.json();
         const rawText = data?.candidates?.[0]?.content?.parts?.[0]?.text || '';
-        const parsed = safeParseReply(rawText);
+        let parsed = safeParseReply(rawText);
+
+        // Auto-retry once if Sindhi/Urdu reply leaks English words
+        const langLower = String(language || 'sindhi').toLowerCase();
+        const needsPureScript = langLower === 'sindhi' || langLower === 'urdu';
+        const hasLatinWords = /[a-zA-Z]{2,}/.test(parsed.reply || '');
+        if (needsPureScript && hasLatinWords && usedModel) {
+          try {
+            const fixUrl =
+              'https://generativelanguage.googleapis.com/v1beta/models/' +
+              usedModel +
+              ':generateContent?key=' +
+              env.GEMINI_API_KEY;
+            const fixRes = await fetch(fixUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                system_instruction: {
+                  parts: [
+                    {
+                      text:
+                        'Rewrite the reply strictly in 100% pure ' +
+                        (langLower === 'urdu'
+                          ? 'Urdu (Arabic script ONLY)'
+                          : 'Sindhi (Arabic/Sindhi script ONLY)') +
+                        ' with ZERO English words or Latin letters. Return ONLY valid JSON: {"reply":"...","translation":"' +
+                        String(parsed.translation || '').replace(/"/g, "'") +
+                        '","feedback":"' +
+                        String(parsed.feedback || '').replace(/"/g, "'") +
+                        '"}',
+                    },
+                  ],
+                },
+                contents: [{ role: 'user', parts: [{ text: parsed.reply }] }],
+                generationConfig: {
+                  temperature: 0.4,
+                  maxOutputTokens: 450,
+                  responseMimeType: 'application/json',
+                },
+              }),
+            });
+            if (fixRes.ok) {
+              const fixData = await fixRes.json();
+              const fixRaw = fixData?.candidates?.[0]?.content?.parts?.[0]?.text || '';
+              const fixParsed = safeParseReply(fixRaw);
+              if (fixParsed.reply && !/[a-zA-Z]{2,}/.test(fixParsed.reply)) {
+                parsed = {
+                  ...parsed,
+                  reply: fixParsed.reply,
+                  translation: fixParsed.translation || parsed.translation,
+                  feedback: fixParsed.feedback || parsed.feedback,
+                };
+              }
+            }
+          } catch {
+            // Keep original parsed reply if retry fails
+          }
+        }
 
         return jsonResponse({
           ok: true,
